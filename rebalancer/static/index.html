@@ -67,7 +67,7 @@
         <p class="chat-model" id="chat-model"></p>
       </div>
       <div class="chat-tools">
-        <button type="button" class="btn ghost small" id="chat-logout" hidden>연결 끊기</button>
+        <button type="button" class="btn ghost small" id="chats-open">지난 대화</button>
         <button type="button" class="btn ghost small" id="chat-reset">새 대화</button>
       </div>
     </div>
@@ -98,6 +98,14 @@
     <button type="button" class="btn ghost small" id="history-close">닫기</button>
   </div>
   <div class="dialog-body" id="history-body"></div>
+</dialog>
+
+<dialog id="chats-dialog" aria-labelledby="chats-title">
+  <div class="dialog-head">
+    <h2 id="chats-title">지난 대화</h2>
+    <button type="button" class="btn ghost small" id="chats-close">닫기</button>
+  </div>
+  <div class="dialog-body" id="chats-body"></div>
 </dialog>
 
 <dialog id="plan-dialog" aria-labelledby="plan-title">

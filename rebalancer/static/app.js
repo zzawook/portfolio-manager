@@ -842,6 +842,88 @@ function renderHistoryRun(run) {
   return box;
 }
 
+// Past conversations -----------------------------------------------------------------
+
+async function openChats() {
+  const d = $("#chats-dialog");
+  if (!d.open) d.showModal();
+  const body = $("#chats-body");
+  body.replaceChildren(el("p", { class: "hint", text: "불러오는 중이에요." }));
+  let data;
+  try {
+    data = await api("GET", "/api/chats");
+  } catch (err) {
+    body.replaceChildren(el("p", { class: "notice", text: err.message }));
+    return;
+  }
+  renderChatList(data.chats);
+}
+
+function renderChatList(chats) {
+  const body = $("#chats-body");
+  $("#chats-title").textContent = "지난 대화";
+  if (!chats.length) {
+    body.replaceChildren(el("p", { text: "아직 지난 대화가 없어요. '새 대화'를 누르거나 앱이 다시 켜지면 지금 대화가 여기로 와요." }));
+    return;
+  }
+  body.replaceChildren(
+    el(
+      "ul",
+      { class: "chat-list" },
+      chats.map((c) =>
+        el(
+          "li",
+          {},
+          el(
+            "button",
+            { type: "button", class: "chat-item", onclick: () => openPastChat(c.id) },
+            el("span", { class: "chat-item-title", text: c.title }),
+            el("small", { text: `${whenLabel(c.updated_at || c.started_at)}  메시지 ${c.messages}개` }),
+          ),
+        ),
+      ),
+    ),
+    el("p", { class: "fine", text: "최근 100개 대화까지 남아요. 지난 대화는 읽기만 할 수 있어요." }),
+  );
+}
+
+async function openPastChat(id) {
+  const body = $("#chats-body");
+  let data;
+  try {
+    data = await api("GET", `/api/chats/${encodeURIComponent(id)}`);
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  $("#chats-title").textContent = data.title || "지난 대화";
+  const log = el("div", { class: "chat-log past" }, data.transcript.map((m) => renderMessage(m, S.app.chat)));
+  body.replaceChildren(
+    el(
+      "div",
+      { class: "past-chat-tools" },
+      el("button", { type: "button", class: "btn ghost small", text: "목록으로", onclick: () => openChats() }),
+      el("small", { class: "hint", text: whenLabel(data.started_at) }),
+      el("button", {
+        type: "button",
+        class: "btn ghost small danger-text",
+        text: "이 대화 지우기",
+        onclick: async () => {
+          if (!window.confirm("이 대화를 지울까요? 되돌릴 수 없어요.")) return;
+          try {
+            const res = await api("DELETE", `/api/chats/${encodeURIComponent(id)}`);
+            renderChatList(res.chats);
+            toast("대화를 지웠어요.");
+          } catch (err) {
+            toast(err.message);
+          }
+        },
+      }),
+    ),
+    log,
+  );
+}
+
 // IBKR login status -------------------------------------------------------------------
 
 let ibkrTimer = null;
@@ -2116,9 +2198,10 @@ function chatgptLoginCard(chat) {
 function renderChat() {
   const chat = S.app.chat;
   const auth = chat.auth;
-  const who = auth && auth.email ? ` (${auth.email})` : "";
-  $("#chat-model").textContent = chat.enabled ? `${chat.provider} ${chat.model}${who}` : auth ? "로그인 전이에요" : "꺼져 있어요";
-  $("#chat-logout").hidden = !(auth && auth.signed_in);
+  // Only say something when the chat can't be used; the model and account stay off screen.
+  const status = chat.enabled ? "" : auth ? "로그인 전이에요" : "꺼져 있어요";
+  $("#chat-model").textContent = status;
+  $("#chat-model").hidden = !status;
   const log = $("#chat-log");
   log.replaceChildren();
   if (!chat.enabled && auth && auth.kind === "chatgpt") {
@@ -2299,16 +2382,8 @@ function bind() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && S.ibkr && !S.ibkr.authenticated) checkIbkr();
   });
-  $("#chat-logout").addEventListener("click", async () => {
-    try {
-      const res = await api("POST", "/api/chatgpt/logout");
-      S.app.chat = res.chat;
-      renderChat();
-      toast(res.revoked ? "ChatGPT 연결을 끊었어요." : "이 앱의 로그인 정보를 지웠어요. ChatGPT 설정에서도 연결을 끊을 수 있어요.");
-    } catch (err) {
-      toast(err.message);
-    }
-  });
+  $("#chats-open").addEventListener("click", () => openChats());
+  $("#chats-close").addEventListener("click", () => $("#chats-dialog").close());
   $("#chat-reset").addEventListener("click", async () => {
     try {
       S.app.chat = await api("POST", "/api/chat/reset");

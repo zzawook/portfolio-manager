@@ -1186,6 +1186,58 @@ select {
   color: var(--muted);
 }
 
+/* Past conversations */
+.chat-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-list li + li {
+  border-top: 1px solid var(--rule);
+}
+
+.chat-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 12px 4px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-item:hover .chat-item-title {
+  text-decoration: underline;
+}
+
+.chat-item small {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.past-chat-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.past-chat-tools .danger-text {
+  margin-left: auto;
+  color: var(--critical);
+}
+
+.chat-log.past {
+  padding: 0;
+  overflow: visible;
+}
+
 
 .chat-log {
   flex: 1;

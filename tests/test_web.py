@@ -425,3 +425,23 @@ def test_order_history_pages_by_month_and_filters_unfilled(project):
     only = client.get("/api/orders/history", params={"unfilled": "true"}).json()
     assert all(o["symbol"] == "SMH" for r in only["runs"] for o in r["orders"])
     assert client.get("/api/orders/history", params={"before": "bad"}).status_code == 400
+
+
+def test_finished_conversations_can_be_read_again_and_deleted(project):
+    provider = ScriptedProvider(Reply("지금 비중은 목표와 같아요."), Reply("두 번째 대화예요."))
+    ctx, client = client_for(project, provider=provider)
+    client.post("/api/chat", json={"message": "지금 비중 어때?"})
+    assert client.get("/api/chats").json()["chats"] == []  # the current one is not listed yet
+    client.post("/api/chat/reset")
+    client.post("/api/chat", json={"message": "새 질문"})
+
+    chats = client.get("/api/chats").json()["chats"]
+    assert [c["title"] for c in chats] == ["지금 비중 어때?"] and chats[0]["messages"] == 1
+    past = client.get(f"/api/chats/{chats[0]['id']}").json()
+    assert [m["role"] for m in past["transcript"]] == ["user", "assistant"]
+    assert (project / "chats" / f"{chats[0]['id']}.json").stat().st_mode & 0o777 == 0o600
+
+    assert client.delete(f"/api/chats/{ctx.chat_id}").status_code == 400  # not the open one
+    assert client.delete(f"/api/chats/{chats[0]['id']}").json()["chats"] == []
+    assert client.get("/api/chats/../config").status_code == 404
+    assert client.get("/api/chats/" + "0" * 32).status_code == 404
