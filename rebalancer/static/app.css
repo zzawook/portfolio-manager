@@ -1228,11 +1228,18 @@ select {
   font-size: var(--fs-xs);
 }
 
+/* Stays at the top while a long conversation scrolls under it. */
 .past-chat-tools {
+  position: sticky;
+  top: -18px;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
+  margin: -18px 0 0;
+  padding: 14px 0 10px;
+  background: var(--sheet);
+  border-bottom: 1px solid var(--rule);
 }
 
 .past-chat-tools .danger-text {
