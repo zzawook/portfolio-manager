@@ -90,6 +90,7 @@ const ICONS = {
   chevron: ["M6 9l6 6 6-6"],
   clock: ["M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18", "M12 7.5V12l3 2"],
   minus: ["M6 12h12"],
+  pencil: ["M4 20h4L18.5 9.5l-4-4L4 16z", "M13 7l4 4"],
 };
 
 function icon(name, tone = "") {
@@ -1053,6 +1054,8 @@ function renderRow(r, scale) {
     step: "0.5",
     value: plain(r.target),
     "aria-label": `${r.symbol} ${SLEEVE_LABEL[r.sleeve]} 목표 비중`,
+    // Read-only until the row's pencil button opens it for editing.
+    readonly: !open,
     oninput: (e) => {
       const v = parseFloat(e.target.value);
       if (Number.isFinite(v) && v >= 0 && v <= 100) setAllocation(r.key, { target: Math.round(v * 100) / 100 });
@@ -1090,18 +1093,26 @@ function renderRow(r, scale) {
         class: "toggle",
         "aria-expanded": open ? "true" : "false",
         "aria-controls": id,
-        "aria-label": `${r.symbol} 메모와 종목 정보 ${open ? "접기" : "펼치기"}`,
+        "aria-label": `${r.symbol} ${open ? "편집 끝내기" : "편집"}`,
+        title: open ? "편집 끝내기" : "편집",
         onclick: (e) => {
           const btn = e.currentTarget;
           const now = !S.expanded.has(r.key);
           if (now) S.expanded.add(r.key);
           else S.expanded.delete(r.key);
           btn.setAttribute("aria-expanded", now ? "true" : "false");
-          btn.setAttribute("aria-label", `${r.symbol} 메모와 종목 정보 ${now ? "접기" : "펼치기"}`);
+          btn.setAttribute("aria-label", `${r.symbol} ${now ? "편집 끝내기" : "편집"}`);
+          btn.title = now ? "편집 끝내기" : "편집";
+          btn.replaceChildren(icon(now ? "check" : "pencil"));
           $(`#${id}`).hidden = !now;
+          input.readOnly = !now;
+          if (now) {
+            input.focus();
+            input.select();
+          }
         },
       },
-      icon("chevron"),
+      icon(open ? "check" : "pencil"),
     ),
   );
   row.append(renderDetail(r, id, open));

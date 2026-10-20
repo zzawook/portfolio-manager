@@ -960,6 +960,13 @@ select {
   appearance: textfield;
 }
 
+/* Not being edited: reads as plain text. */
+.target input[readonly] {
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+}
+
 .target input.changed {
   border: 1.5px dashed var(--graphite);
 }
@@ -999,8 +1006,8 @@ select {
   transition: transform 150ms ease;
 }
 
-.toggle[aria-expanded="true"] .icon {
-  transform: rotate(180deg);
+.toggle[aria-expanded="true"] {
+  background: var(--wash);
 }
 
 .detail {
