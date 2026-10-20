@@ -2,7 +2,7 @@
 // The draft (targets, tickers, notes) is edited here or by the chat. Orders go out only
 // from the plan dialog's send button, after the person has seen the exact orders.
 
-const TOKEN = document.querySelector('meta[name="session-token"]').content;
+let TOKEN = document.querySelector('meta[name="session-token"]').content;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SLEEVES = ["core", "satellite"];
 const SLEEVE_LABEL = { core: "코어", satellite: "위성", exit: "정리 대상", cash: "현금" };
@@ -107,7 +107,7 @@ class ApiError extends Error {
   }
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, retried = false) {
   const headers = { "X-Session-Token": TOKEN };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let res;
@@ -124,6 +124,19 @@ async function api(method, path, body) {
   }
   if (res.status === 401 && data && data.login) {
     window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+  }
+  // The app was restarted (an update) while this page stayed open: take the new token
+  // and send the request once more.
+  if (res.status === 403 && data && data.stale_token && !retried) {
+    try {
+      const t = await fetch("/api/session/token", { cache: "no-store" });
+      if (t.ok) {
+        TOKEN = (await t.json()).token;
+        return api(method, path, body, true);
+      }
+    } catch {
+      // fall through to the error below
+    }
   }
   if (!res.ok) {
     const detail = data && typeof data.detail === "string" ? data.detail : `요청이 실패했어요 (HTTP ${res.status}).`;

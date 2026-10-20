@@ -445,3 +445,15 @@ def test_finished_conversations_can_be_read_again_and_deleted(project):
     assert client.delete(f"/api/chats/{chats[0]['id']}").json()["chats"] == []
     assert client.get("/api/chats/../config").status_code == 404
     assert client.get("/api/chats/" + "0" * 32).status_code == 404
+
+
+def test_a_page_left_open_across_a_restart_can_take_the_new_token(project):
+    ctx, client = client_for(project)
+    client.headers["X-Session-Token"] = "from-before-the-restart"
+    res = client.get("/api/state")
+    assert res.status_code == 403 and res.json()["stale_token"] is True
+    token = client.get("/api/session/token").json()["token"]
+    assert token == ctx.token
+    client.headers["X-Session-Token"] = token
+    assert client.get("/api/state").status_code == 200
+    assert client.get("/api/session/token", headers={"host": "evil.example"}).status_code == 403

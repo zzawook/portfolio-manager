@@ -175,6 +175,7 @@ def test_everything_needs_a_login_once_a_password_is_set(project, auth):
     assert page.status_code == 303 and page.headers["location"] == "/login?next=%2F"
     api = client.get("/api/state")
     assert api.status_code == 401 and api.json()["login"] is True
+    assert client.get("/api/session/token").status_code == 401
     assert client.get("/static/app.js").status_code == 303
     login = client.get("/login")
     assert login.status_code == 200 and 'type="password"' in login.text

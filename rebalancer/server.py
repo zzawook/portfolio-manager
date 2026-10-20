@@ -993,6 +993,7 @@ SECURITY_HEADERS = {
 # ChatGPT sign-in return (protected by its one-time state value).
 OPEN_PATHS = {"/login", "/auth/check", CALLBACK_PATH, "/static/login.css", "/static/favicon.svg"}
 IBKR_LOGIN_PATH = "/sso/Login?forwardTo=22&RL=1&ip2loc=US"
+TOKEN_PATH = "/api/session/token"
 REAUTH_AFTER = 20.0  # seconds a dropped brokerage session must stay closed before the app reopens it
 LOGIN_MAIL_AFTER_HOURS = 3.0  # orders waiting but unchecked this long: mail asking for an IBKR login
 
@@ -1041,10 +1042,14 @@ def create_app(ctx: App, allowed_hosts: set[str], webauth: Optional[WebAuth] = N
                     return RedirectResponse(f"/login?next={quote(target, safe='')}", status_code=303)
             elif _via_proxy(request):
                 return HTMLResponse(_setup_page(), status_code=503, headers=PAGE_HEADERS)
-        if path.startswith("/api/"):
+        if path.startswith("/api/") and path != TOKEN_PATH:
             token = request.headers.get("x-session-token", "")
             if not secrets.compare_digest(token.encode(), ctx.token.encode()):
-                return JSONResponse({"detail": "세션이 맞지 않아요. 페이지를 새로고침하세요."}, status_code=403)
+                # Usually the app was restarted (an update) while the page stayed open:
+                # the page fetches the new token and sends the request again.
+                return JSONResponse(
+                    {"detail": "세션이 맞지 않아요. 페이지를 새로고침하세요.", "stale_token": True}, status_code=403
+                )
         response = await call_next(request)
         for k, v in SECURITY_HEADERS.items():
             if k not in response.headers:  # a page may set its own policy (the login form)
@@ -1092,6 +1097,13 @@ def create_app(ctx: App, allowed_hosts: set[str], webauth: Optional[WebAuth] = N
             path="/",
         )
         return response
+
+    @app.get(TOKEN_PATH)
+    def session_token():
+        # The page's token after a restart. Like the page itself (which carries the
+        # token), this is behind the Host check and the password login, and other sites
+        # can't read the answer (no CORS).
+        return JSONResponse({"token": ctx.token}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/session/logout")
     def logout(request: Request):
