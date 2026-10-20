@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import re
 import secrets
 import socket
 import threading
@@ -192,6 +193,9 @@ def holdings_view(cfg: Config, snap: AccountSnapshot, missing_conids: list[str])
         "unpriced": [p["symbol"] for p in positions if p["value"] is None],
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
     }
+
+
+HISTORY_MONTHS = 6  # months of order history per page
 
 
 # The app ----------------------------------------------------------------------
@@ -368,10 +372,12 @@ class App:
             if o.get("coid") and o.get("status") == "submitted" and o.get("outcome") not in ("filled", "ended")
         ]
 
-    def order_history(self) -> dict:
-        """Every run the app has recorded, with what became of each order. Results that are
-        final (filled or ended) are written back to the state file, so they stay known after
-        IBKR's 7-day trade history has moved on."""
+    def order_history(self, months: int = HISTORY_MONTHS, before: str = "", unfilled: bool = False) -> dict:
+        """The runs the app has recorded, with what became of each order, a few months at a
+        time (newest first; `before` is the month key to continue below). With `unfilled`,
+        only orders that did not fill completely. Results that are final (filled or ended)
+        are written back to the state file, so they stay known after IBKR's 7-day trade
+        history has moved on."""
         state = State(self.state_path)
         runs = state.runs()
         open_coids = [str(o["coid"]) for o in self._open_orders(runs)]
@@ -412,8 +418,18 @@ class App:
                         "detail": o.get("detail") or "",
                     }
                 )
+            if unfilled:
+                orders = [o for o in orders if o["outcome"] not in ("working", "partial") and o["filled"] < float(o["quantity"] or 0)]
+                if not orders:
+                    continue
             out.append({"month": key, "at": rec.get("at"), "mode_label": MODE_LABELS.get(rec.get("mode"), rec.get("mode")), "orders": orders})
-        return {"runs": out, "note": note}
+        if before:
+            out = [r for r in out if r["month"] < before]
+        keys = sorted({r["month"] for r in out}, reverse=True)
+        shown = set(keys[: max(1, months)])
+        more = len(keys) > len(shown)
+        page = [r for r in out if r["month"] in shown]
+        return {"runs": page, "note": note, "next_before": min(shown) if more else ""}
 
     def _watch_orders(self) -> None:
         while True:
@@ -1070,8 +1086,10 @@ def create_app(ctx: App, allowed_hosts: set[str], webauth: Optional[WebAuth] = N
         return JSONResponse({"detail": "로그인이 필요해요."}, status_code=401)
 
     @app.get("/api/orders/history")
-    def order_history():
-        return ctx.order_history()
+    def order_history(before: str = "", unfilled: bool = False):
+        if before and not re.fullmatch(r"\d{4}-\d{2}", before):
+            raise ApiError(400, "before는 YYYY-MM 형식이어야 해요.")
+        return ctx.order_history(before=before, unfilled=unfilled)
 
     @app.get("/api/ibkr/status")
     def ibkr_status(request: Request):

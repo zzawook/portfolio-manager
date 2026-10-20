@@ -399,3 +399,29 @@ def test_no_mail_settings_means_no_checks(project):
     ctx, _ = client_for(project, example="month01.yaml", today=date(2027, 1, 5))
     assert ctx.mailer.ready is False
     assert ctx.check_orders() == {"open": 0, "mailed": []}
+
+
+def test_order_history_pages_by_month_and_filters_unfilled(project):
+    from rebalancer.state import State
+
+    ctx, client = client_for(project, example="month01.yaml", today=date(2027, 1, 5))
+    st = State(ctx.state_path)
+    for m in range(1, 9):
+        key = f"2026-{m:02d}"
+        orders = [
+            {"symbol": "VWRA", "side": "BUY", "quantity": 1, "coid": f"f{m}", "status": "submitted", "outcome": "filled", "filled": 1.0},
+            {"symbol": "SMH", "side": "BUY", "quantity": 1, "coid": f"e{m}", "status": "submitted", "outcome": "ended", "filled": 0.0},
+        ]
+        st.record_execution(key, "contribution", "r", orders, None)
+        st.data["executions"][key]["at"] = f"{key}-05T10:00:00"
+    st.save()
+
+    first = client.get("/api/orders/history").json()
+    assert [r["month"] for r in first["runs"]] == [f"2026-{m:02d}" for m in range(8, 2, -1)]
+    assert first["next_before"] == "2026-03"
+    rest = client.get("/api/orders/history", params={"before": first["next_before"]}).json()
+    assert [r["month"] for r in rest["runs"]] == ["2026-02", "2026-01"] and rest["next_before"] == ""
+
+    only = client.get("/api/orders/history", params={"unfilled": "true"}).json()
+    assert all(o["symbol"] == "SMH" for r in only["runs"] for o in r["orders"])
+    assert client.get("/api/orders/history", params={"before": "bad"}).status_code == 400

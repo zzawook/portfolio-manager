@@ -733,67 +733,117 @@ function whenLabel(iso) {
   return iso ? `${dayLabel(iso)} ${clock(iso)}` : "";
 }
 
+const HIST = { unfilled: false, next: "", seq: 0 };
+
 async function openHistory() {
   const d = $("#history-dialog");
   const body = $("#history-body");
   body.replaceChildren(el("p", { class: "hint", text: "IBKR에서 체결 결과를 불러오는 중이에요." }));
   if (!d.open) d.showModal();
+  await loadHistory(false);
+}
+
+// One page (a few months) of runs; `more` adds the next older page below.
+async function loadHistory(more) {
+  const seq = ++HIST.seq; // a newer request (filter change) wins over one still loading
+  const body = $("#history-body");
+  const moreBtn = $("#history-more");
+  if (moreBtn) {
+    moreBtn.disabled = true;
+    moreBtn.textContent = "불러오는 중";
+  }
+  const q = new URLSearchParams();
+  if (HIST.unfilled) q.set("unfilled", "true");
+  if (more && HIST.next) q.set("before", HIST.next);
   let data;
   try {
-    data = await api("GET", "/api/orders/history");
+    data = await api("GET", `/api/orders/history${q.toString() ? `?${q}` : ""}`);
   } catch (err) {
-    body.replaceChildren(el("p", { class: "notice", text: err.message }));
+    if (seq !== HIST.seq) return;
+    if (more && moreBtn) {
+      moreBtn.disabled = false;
+      moreBtn.textContent = "이전 내역 더 보기";
+      toast(err.message);
+    } else body.replaceChildren(el("p", { class: "notice", text: err.message }));
     return;
   }
-  body.replaceChildren();
-  if (data.note) body.append(el("div", { class: "callout" }, icon("warn", "warning"), el("p", { text: data.note })));
-  if (!data.runs.length) {
-    body.append(el("p", { text: "아직 보낸 주문이 없어요." }));
-    return;
-  }
-  for (const run of data.runs) {
-    body.append(el("h3", { class: "history-run", text: `${whenLabel(run.at)} (${run.mode_label})` }));
-    const table = el("table", { class: "orders history" });
-    table.append(
+  if (seq !== HIST.seq) return;
+  HIST.next = data.next_before || "";
+  if (!more) {
+    body.replaceChildren(
       el(
-        "thead",
+        "label",
+        { class: "history-filter" },
+        el("input", {
+          type: "checkbox",
+          checked: HIST.unfilled,
+          onchange: (e) => {
+            HIST.unfilled = e.target.checked;
+            loadHistory(false);
+          },
+        }),
+        "체결 안 된 주문만 보기",
+      ),
+      el("div", { id: "history-list" }),
+      el("button", { type: "button", class: "btn ghost small history-more", id: "history-more", hidden: true, onclick: () => loadHistory(true) }),
+      el("p", { class: "fine", text: "당일 주문은 그날 장이 끝날 때까지 체결되지 않으면 IBKR이 취소해요. 수수료는 IBKR이 실제로 매긴 금액이에요." }),
+    );
+    if (data.note) body.prepend(el("div", { class: "callout" }, icon("warn", "warning"), el("p", { text: data.note })));
+  }
+  const list = $("#history-list");
+  if (!more && !data.runs.length) {
+    list.append(el("p", { text: HIST.unfilled ? "체결 안 된 주문이 없어요." : "아직 보낸 주문이 없어요." }));
+  }
+  for (const run of data.runs) list.append(renderHistoryRun(run));
+  const btn = $("#history-more");
+  btn.hidden = !HIST.next;
+  btn.disabled = false;
+  btn.textContent = "이전 내역 더 보기";
+}
+
+function renderHistoryRun(run) {
+  const box = el("section", { class: "history-block" });
+  box.append(el("h3", { class: "history-run", text: `${whenLabel(run.at)} (${run.mode_label})` }));
+  const table = el("table", { class: "orders history" });
+  table.append(
+    el(
+      "thead",
+      {},
+      el(
+        "tr",
         {},
-        el(
-          "tr",
-          {},
-          el("th", { text: "구분" }),
-          el("th", { text: "종목" }),
-          el("th", { class: "r", text: "수량" }),
-          el("th", { class: "r", text: "지정가" }),
-          el("th", { text: "결과" }),
-          el("th", { class: "r", text: "체결" }),
-          el("th", { class: "r fee-col", text: "수수료" }),
-        ),
+        el("th", { text: "구분" }),
+        el("th", { text: "종목" }),
+        el("th", { class: "r", text: "수량" }),
+        el("th", { class: "r", text: "지정가" }),
+        el("th", { text: "결과" }),
+        el("th", { class: "r", text: "체결" }),
+        el("th", { class: "r fee-col", text: "수수료" }),
+      ),
+    ),
+  );
+  const tbody = el("tbody");
+  for (const o of run.orders) {
+    const filled = o.filled > 0 ? `${plain(o.filled)}주 @ ${usd(o.avg_price, 2)}` : "-";
+    const result = el("td", {}, el("span", { class: `outcome outcome-${o.outcome}`, text: OUTCOME_LABEL[o.outcome] || o.outcome }));
+    if (o.outcome === "rejected" && o.detail) result.append(el("small", { class: "outcome-detail", text: o.detail }));
+    tbody.append(
+      el(
+        "tr",
+        {},
+        el("td", { text: o.side_label }),
+        el("td", { text: o.symbol }),
+        el("td", { class: "r num", text: plain(o.quantity) }),
+        el("td", { class: "r num", text: o.limit ? usd(o.limit, 2) : "-" }),
+        result,
+        el("td", { class: "r num", text: filled }),
+        el("td", { class: "r num fee-col", text: o.commission != null ? usd(o.commission, 2) : "-" }),
       ),
     );
-    const tbody = el("tbody");
-    for (const o of run.orders) {
-      const filled = o.filled > 0 ? `${plain(o.filled)}주 @ ${usd(o.avg_price, 2)}` : "-";
-      const result = el("td", {}, el("span", { class: `outcome outcome-${o.outcome}`, text: OUTCOME_LABEL[o.outcome] || o.outcome }));
-      if (o.outcome === "rejected" && o.detail) result.append(el("small", { class: "outcome-detail", text: o.detail }));
-      tbody.append(
-        el(
-          "tr",
-          {},
-          el("td", { text: o.side_label }),
-          el("td", { text: o.symbol }),
-          el("td", { class: "r num", text: plain(o.quantity) }),
-          el("td", { class: "r num", text: o.limit ? usd(o.limit, 2) : "-" }),
-          result,
-          el("td", { class: "r num", text: filled }),
-          el("td", { class: "r num fee-col", text: o.commission != null ? usd(o.commission, 2) : "-" }),
-        ),
-      );
-    }
-    table.append(tbody);
-    body.append(el("div", { class: "table-wrap" }, table));
   }
-  body.append(el("p", { class: "fine", text: "당일 주문은 그날 장이 끝날 때까지 체결되지 않으면 IBKR이 취소해요. 수수료는 IBKR이 실제로 매긴 금액이에요." }));
+  table.append(tbody);
+  box.append(el("div", { class: "table-wrap" }, table));
+  return box;
 }
 
 // IBKR login status -------------------------------------------------------------------
