@@ -342,3 +342,60 @@ def test_month_reopens_when_its_orders_never_filled(project):
     st.save()
     month = client.get("/api/state").json()["month"]
     assert month["executed_at"] and month["unfilled"] is True and month["ended"] == ["VWRA"]
+
+
+class FakeMailer:
+    def __init__(self):
+        self.sent = []
+        self.ready = True
+
+    def send(self, subject, body):
+        self.sent.append((subject, body))
+
+
+def test_unfilled_orders_are_mailed_once(project):
+    from rebalancer.state import State
+
+    ctx, _ = client_for(project, example="month01.yaml", today=date(2027, 1, 5))
+    ctx.mailer = FakeMailer()
+    st = State(ctx.state_path)
+    st.record_execution(
+        "2027-01",
+        "contribution",
+        "r",
+        [{"symbol": "VWRA", "side": "BUY", "quantity": 2, "limit": 192.1, "coid": "never-filled", "status": "submitted"}],
+        None,
+    )
+    st.save()
+    assert ctx.check_orders()["mailed"] == ["VWRA"]
+    subject, body = ctx.mailer.sent[0]
+    assert "VWRA" in subject and "체결 없이 취소됨" in body
+    assert ctx.check_orders()["mailed"] == []  # only once
+    assert len(ctx.mailer.sent) == 1
+    order = State(ctx.state_path).runs()[0][1]["orders"][0]
+    assert order["outcome"] == "ended" and order["notified"] is True
+
+
+def test_a_missing_ibkr_login_is_mailed_after_hours(project):
+    from rebalancer.state import State
+
+    ctx, _ = client_for(project, example="month01.yaml", today=date(2027, 1, 5))
+    ctx.mailer = FakeMailer()
+    st = State(ctx.state_path)
+    st.record_execution("2027-01", "contribution", "r", [{"symbol": "IGLN", "coid": "x", "status": "submitted", "quantity": 2}], None)
+    st.save()
+
+    def down(coids):
+        raise RuntimeError("not logged in")
+
+    ctx._order_details = down
+    assert ctx.check_orders(now=1000.0)["mailed"] == []
+    assert ctx.check_orders(now=1000.0 + 4 * 3600)["mailed"] == ["login"]
+    assert ctx.check_orders(now=1000.0 + 5 * 3600)["mailed"] == []
+    assert "IGLN" in ctx.mailer.sent[0][1]
+
+
+def test_no_mail_settings_means_no_checks(project):
+    ctx, _ = client_for(project, example="month01.yaml", today=date(2027, 1, 5))
+    assert ctx.mailer.ready is False
+    assert ctx.check_orders() == {"open": 0, "mailed": []}

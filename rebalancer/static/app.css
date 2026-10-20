@@ -900,6 +900,19 @@ select {
   max-width: 100%;
 }
 
+/* Buy orders waiting to fill: the same colour, striped, right after the held part. */
+.bullet .bar.pending {
+  border-radius: 0 3px 3px 0;
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.6) 0 2px, transparent 2px 5px);
+}
+
+.row .pending-now {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
 .bullet .tick {
   position: absolute;
   top: 1px;
@@ -1802,6 +1815,11 @@ details.more[open] summary {
   .row .now::before {
     content: "현재 ";
     color: var(--muted);
+  }
+
+  .row .pending-now {
+    display: inline;
+    margin-left: 6px;
   }
 
   .row .diff {

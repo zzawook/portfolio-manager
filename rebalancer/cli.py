@@ -36,6 +36,8 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("set-password", help="웹 화면 비밀번호 정하기 (밖에서 접속할 때 필요)")
 
+    sub.add_parser("test-email", help="알림 메일 설정 확인 (시험 메일 보내기)")
+
     sp = sub.add_parser("ui", help="로컬 웹 화면 열기 (비중 보기, 편집, AI 채팅, 주문)")
     sp.add_argument("--broker", choices=["mock", "ibkr"], help="설정의 broker.type 대신 쓸 브로커")
     sp.add_argument("--mock-file", help="모의 계좌 파일 (mock 브로커용)")
@@ -94,6 +96,25 @@ def set_password(config_path: str, ask=None) -> int:
     return 1
 
 
+def test_email(cfg: Config) -> int:
+    from .notify import Mailer
+
+    mailer = Mailer(cfg.notify)
+    if not mailer.ready:
+        print(f"메일 설정이 아직 없어요. {mailer.missing()}", file=sys.stderr)
+        return 1
+    try:
+        mailer.send(
+            "[포트폴리오] 알림 메일 시험",
+            "알림 메일 설정이 잘 됐어요. 주문이 체결되지 않고 끝나면 이 주소로 알려 드려요.",
+        )
+    except Exception as e:  # smtplib and socket errors; the message never contains the password
+        print(f"메일을 보내지 못했어요: {e}", file=sys.stderr)
+        return 1
+    print(f"시험 메일을 보냈어요 (받는 주소 {cfg.notify.email_to}).")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "set-password":
@@ -114,6 +135,9 @@ def main(argv: list[str] | None = None) -> int:
                 for c in changes:
                     print(f"  {c['key']}: {c['from']} -> {c['to']}")
             return 0
+
+        if args.command == "test-email":
+            return test_email(cfg)
 
         if args.command == "resolve":
             settings = cfg.broker.ibkr

@@ -210,6 +210,7 @@ function model() {
       value,
       pending,
       now: share(value),
+      pendingNow: share(pending),
       saved: key in saved ? saved[key] : null,
       shared: counts[a.symbol] > 1,
       slot: slots[a.symbol] ?? 0,
@@ -868,7 +869,7 @@ function renderWeights() {
 
 function bulletScale(m) {
   let max = 10;
-  for (const r of m.rows) max = Math.max(max, r.now, r.target, r.saved || 0);
+  for (const r of m.rows) max = Math.max(max, r.now + r.pendingNow, r.target, r.saved || 0);
   return max * 1.15;
 }
 
@@ -941,10 +942,11 @@ function renderRow(r, scale) {
       "div",
       { class: "bullet", "aria-hidden": "true" },
       el("span", { class: `bar slot-${r.slot}`, "data-role": "bar" }),
+      el("span", { class: `bar pending slot-${r.slot}`, "data-role": "bar-pending", hidden: true }),
       el("span", { class: "tick", "data-role": "tick-saved" }),
       el("span", { class: "tick draft", "data-role": "tick-draft" }),
     ),
-    el("span", { class: "now", "data-role": "now" }),
+    el("span", { class: "now" }, el("span", { "data-role": "now" }), el("small", { class: "pending-now", "data-role": "pending-now", hidden: true })),
     el("label", { class: "target" }, input, el("span", { class: "unit", text: "%" })),
     el("span", { class: "diff", "data-role": "diff" }),
     el(
@@ -1225,6 +1227,19 @@ function updateDerived(m = model()) {
     const tickSaved = row.querySelector('[data-role="tick-saved"]');
     const tickDraft = row.querySelector('[data-role="tick-draft"]');
     bar.style.width = m.hasHoldings ? `${Math.min(100, (r.now / scale) * 100)}%` : "0";
+    // Buy orders still waiting to fill: a hatched stretch after the held part.
+    const barPending = row.querySelector('[data-role="bar-pending"]');
+    const pendingOn = m.hasHoldings && r.pending > 0;
+    barPending.hidden = !pendingOn;
+    if (pendingOn) {
+      const start = Math.min(100, (r.now / scale) * 100);
+      barPending.style.left = `${start}%`;
+      barPending.style.width = `${Math.min(100 - start, (r.pendingNow / scale) * 100)}%`;
+    }
+    const pendingNow = row.querySelector('[data-role="pending-now"]');
+    pendingNow.hidden = !pendingOn;
+    pendingNow.textContent = pendingOn ? `대기 +${pct(r.pendingNow)}` : "";
+    pendingNow.title = pendingOn ? `체결 대기 ${usd(r.pending)}. 차이는 이 주문이 체결된다고 보고 계산해요.` : "";
     const changed = r.saved === null || Math.abs(r.saved - r.target) > 1e-9;
     tickSaved.hidden = r.saved === null;
     if (r.saved !== null) tickSaved.style.left = `${(r.saved / scale) * 100}%`;
@@ -1233,7 +1248,7 @@ function updateDerived(m = model()) {
     row.querySelector('[data-role="now"]').textContent = m.hasHoldings ? pct(r.now) : "-";
     const diffNode = row.querySelector('[data-role="diff"]');
     if (m.hasHoldings) {
-      const d = r.now - r.target;
+      const d = r.now + r.pendingNow - r.target;
       diffNode.textContent = `${signed(d)}%p`;
       diffNode.classList.toggle("big", Math.abs(d) >= drift);
     } else {

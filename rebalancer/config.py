@@ -52,6 +52,17 @@ class WebSettings:
 
 
 @dataclass(frozen=True)
+class NotifySettings:
+    # Email when an order ends without filling, sent through an SMTP server. The password
+    # comes from the environment (SMTP_PASSWORD in .env), never from this file.
+    email_to: str = ""
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587  # 587 (STARTTLS) or 465 (TLS)
+    smtp_user: str = ""
+    check_minutes: int = 10
+
+
+@dataclass(frozen=True)
 class BrokerSettings:
     type: str = "mock"
     mock_file: str = "examples/month01.yaml"
@@ -134,6 +145,7 @@ TOP_LEVEL_KEYS = {
     "instruments",
     "allocations",
     "web",
+    "notify",
 }
 PORTFOLIO_KEYS = {"instruments", "allocations"}
 INSTRUMENT_KEYS = {"name", "exchange", "currency", "conid"}
@@ -152,6 +164,7 @@ class Config:
     portfolio_path: Path | None = None
     fees: FeeSettings = field(default_factory=FeeSettings)
     web: WebSettings = field(default_factory=WebSettings)
+    notify: NotifySettings = field(default_factory=NotifySettings)
 
     def symbol_targets(self) -> dict[str, float]:
         """Target weight per symbol in percent, summed across sleeves (IGLN core + satellite)."""
@@ -295,6 +308,7 @@ def parse_config(raw: dict[str, Any], path: Path | None = None, portfolio_path: 
     fees = _dataclass_from(FeeSettings, raw.get("fees"), "fees")
     assistant = _dataclass_from(AssistantSettings, raw.get("assistant"), "assistant")
     web = _dataclass_from(WebSettings, raw.get("web"), "web")
+    notify = _dataclass_from(NotifySettings, raw.get("notify"), "notify")
 
     b = dict(raw.get("broker") or {})
     ibkr = _dataclass_from(IbkrSettings, b.pop("ibkr", None), "broker.ibkr")
@@ -311,6 +325,7 @@ def parse_config(raw: dict[str, Any], path: Path | None = None, portfolio_path: 
         portfolio_path=portfolio_path,
         fees=fees,
         web=web,
+        notify=notify,
     )
 
 
@@ -390,6 +405,13 @@ def config_problems(cfg: Config) -> list[str]:
         errors.append("fees.max_per_order는 0(상한 없음)이거나 min_per_order보다 커야 해요.")
     if f.warn_pct <= 0:
         errors.append("fees.warn_pct는 0보다 커야 해요.")
+    n = cfg.notify
+    if n.smtp_port not in (465, 587):
+        errors.append("notify.smtp_port는 587 또는 465여야 해요.")
+    if not 1 <= n.check_minutes <= 120:
+        errors.append("notify.check_minutes는 1~120 사이여야 해요.")
+    if n.email_to and "@" not in n.email_to:
+        errors.append("notify.email_to 주소 형식이 잘못됐어요.")
     # Chat settings are checked when the web screen starts (llm.settings_problem),
     # so a typo there never blocks the CLI.
     return errors

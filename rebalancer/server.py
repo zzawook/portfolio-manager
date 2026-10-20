@@ -47,6 +47,7 @@ from .envfile import load_env_file
 from .execute import safety_problems
 from .jobs import BUY_PLAN_READY, JobError, OrderJob
 from .llm import ChatProvider, make_provider
+from .notify import Mailer, login_mail, unfilled_mail
 from .models import CORE, SATELLITE, AccountSnapshot, Plan
 from .planner import CONTRIBUTION, MODE_LABELS, REBALANCE, REBALANCE_BUYS, PlanError, build_plan, fx_cash
 from .portfolio import Draft, DraftConflict, DraftError, save_portfolio
@@ -231,6 +232,9 @@ class App:
         self._last_reauth = 0.0
         self._outcomes_cache: Optional[tuple] = None
         self._dropped_since: Optional[float] = None  # when a dropped brokerage session was first seen
+        self.mailer = Mailer(self.saved.notify)
+        self._unchecked_since: Optional[float] = None  # orders waiting, but IBKR can't be asked
+        self._login_mailed = False
 
         self.mock: Optional[MockBroker] = None
         self.gateway: Optional[GatewayClient] = None
@@ -244,6 +248,8 @@ class App:
 
         if keepalive and self.gateway is not None:
             threading.Thread(target=self._keep_gateway_alive, daemon=True, name="ibkr-tickle").start()
+        if keepalive:
+            threading.Thread(target=self._watch_orders, daemon=True, name="order-watch").start()
 
         self.chat_reason = chat_reason
         self.provider = provider
@@ -346,26 +352,33 @@ class App:
     def _job_active(self) -> bool:
         return self.job is not None and self.job.active
 
+    def _order_details(self, coids: list[str]) -> dict[str, dict]:
+        with self.broker_lock:
+            if self.kind == "mock":
+                return self.mock.order_details(coids)
+            return IbkrBroker(self.saved, client=self.gateway).order_details(coids)
+
+    @staticmethod
+    def _open_orders(runs: list[tuple[str, dict]]) -> list[dict]:
+        """Orders sent by the app whose final result is not known yet."""
+        return [
+            o
+            for _, rec in runs
+            for o in rec.get("orders") or []
+            if o.get("coid") and o.get("status") == "submitted" and o.get("outcome") not in ("filled", "ended")
+        ]
+
     def order_history(self) -> dict:
         """Every run the app has recorded, with what became of each order. Results that are
         final (filled or ended) are written back to the state file, so they stay known after
         IBKR's 7-day trade history has moved on."""
         state = State(self.state_path)
         runs = state.runs()
-        open_coids = [
-            str(o.get("coid"))
-            for _, rec in runs
-            for o in rec.get("orders") or []
-            if o.get("coid") and o.get("status") == "submitted" and o.get("outcome") not in ("filled", "ended")
-        ]
+        open_coids = [str(o["coid"]) for o in self._open_orders(runs)]
         note = ""
         if open_coids:
             try:
-                with self.broker_lock:
-                    if self.kind == "mock":
-                        details = self.mock.order_details(open_coids)
-                    else:
-                        details = IbkrBroker(self.saved, client=self.gateway).order_details(open_coids)
+                details = self._order_details(open_coids)
                 final = {c: d for c, d in details.items() if d.get("outcome") in ("filled", "ended")}
                 if final and state.update_orders(final):
                     state.save()
@@ -401,6 +414,70 @@ class App:
                 )
             out.append({"month": key, "at": rec.get("at"), "mode_label": MODE_LABELS.get(rec.get("mode"), rec.get("mode")), "orders": orders})
         return {"runs": out, "note": note}
+
+    def _watch_orders(self) -> None:
+        while True:
+            time.sleep(max(1, self.saved.notify.check_minutes) * 60)
+            try:
+                self.check_orders()
+            except Exception as e:  # keep watching; the next round may work
+                logging.getLogger("rebalancer.notify").warning("order check failed: %s", e)
+
+    def check_orders(self, now: Optional[float] = None) -> dict:
+        """Look up orders still waiting to fill. Mail once about each order that ended
+        without filling completely, and once when IBKR can't be asked for hours."""
+        result: dict = {"open": 0, "mailed": []}
+        if not self.mailer.ready or self._job_active():
+            return result
+        now = time.time() if now is None else now
+        state = State(self.state_path)
+        runs = state.runs()
+        waiting = self._open_orders(runs)
+        result["open"] = len(waiting)
+        changed = False
+        if not waiting:
+            self._unchecked_since, self._login_mailed = None, False
+        else:
+            try:
+                details = self._order_details([str(o["coid"]) for o in waiting])
+            except Exception:
+                if self._unchecked_since is None:
+                    self._unchecked_since = now
+                hours = (now - self._unchecked_since) / 3600
+                if hours >= LOGIN_MAIL_AFTER_HOURS and not self._login_mailed:
+                    self.mailer.send(*login_mail(sorted({str(o.get("symbol")) for o in waiting}), hours, self._link()))
+                    self._login_mailed = True
+                    result["mailed"] = ["login"]
+                return result
+            self._unchecked_since, self._login_mailed = None, False
+            for o in waiting:
+                d = details.get(str(o["coid"]))
+                if d and d.get("outcome") in ("filled", "ended"):
+                    o.update(d)
+                    changed = True
+        # Final results may also have been stored by the order history screen.
+        short = [
+            o
+            for _, rec in runs
+            for o in rec.get("orders") or []
+            if o.get("status") == "submitted"
+            and o.get("outcome") in ("filled", "ended")
+            and float(o.get("filled") or 0) < float(o.get("quantity") or 0)
+            and not o.get("notified")
+        ]
+        if short:
+            self.mailer.send(*unfilled_mail(short, self._link()))
+            for o in short:
+                o["notified"] = True
+            result["mailed"] = [str(o.get("symbol")) for o in short]
+            changed = True
+        if changed:
+            state.save()
+        return result
+
+    def _link(self) -> str:
+        host = self.saved.web.public_host.strip()
+        return f"https://{host}" if host else ""
 
     def month_view(self, key: str) -> dict:
         """This month's run, and whether its orders ended without any fill (then the month
@@ -874,6 +951,7 @@ SECURITY_HEADERS = {
 OPEN_PATHS = {"/login", "/auth/check", CALLBACK_PATH, "/static/login.css", "/static/favicon.svg"}
 IBKR_LOGIN_PATH = "/sso/Login?forwardTo=22&RL=1&ip2loc=US"
 REAUTH_AFTER = 20.0  # seconds a dropped brokerage session must stay closed before the app reopens it
+LOGIN_MAIL_AFTER_HOURS = 3.0  # orders waiting but unchecked this long: mail asking for an IBKR login
 
 
 def _via_proxy(request: Request) -> bool:

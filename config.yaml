@@ -63,3 +63,14 @@ assistant:
 # 채우면 웹 화면이 비밀번호를 물어봐요. 비밀번호는 `python -m rebalancer set-password`로 정해요.
 web:
   public_host: ""
+
+# 체결 안 된 주문을 메일로 알려 줘요 (웹 화면이 켜져 있는 동안 check_minutes마다 확인).
+# Gmail이면 smtp_user에 Gmail 주소를, .env에 SMTP_PASSWORD=앱 비밀번호 를 넣어요
+# (Google 계정 > 보안 > 2단계 인증 > 앱 비밀번호). 비밀번호는 이 파일에 적지 마세요.
+# 확인: python -m rebalancer test-email
+notify:
+  email_to: ""                     # 받는 주소. 비워 두면 메일을 보내지 않아요
+  smtp_host: smtp.gmail.com
+  smtp_port: 587                   # 587 (STARTTLS) 또는 465
+  smtp_user: ""                    # 보내는 계정
+  check_minutes: 10
