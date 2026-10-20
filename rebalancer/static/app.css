@@ -2000,3 +2000,34 @@ details.more[open] summary {
 .table-wrap {
   overflow-x: auto;
 }
+
+table.orders.history {
+  table-layout: fixed;
+  min-width: 560px;
+}
+
+table.history .hc-side { width: 9%; }
+table.history .hc-sym { width: 12%; }
+table.history .hc-qty { width: 9%; }
+table.history .hc-limit { width: 13%; }
+table.history .hc-fill { width: 18%; }
+table.history .hc-fee { width: 11%; }
+
+@media (max-width: 720px) {
+  /* The fee column is hidden on phones; the rest fits the screen. */
+  table.orders.history {
+    min-width: 0;
+  }
+
+  table.history .hc-side { width: 13%; }
+  table.history .hc-sym { width: 17%; }
+  table.history .hc-qty { width: 9%; }
+  table.history .hc-limit { width: 18%; }
+  table.history .hc-fill { width: 19%; }
+
+  table.orders.history td {
+    white-space: normal;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+}

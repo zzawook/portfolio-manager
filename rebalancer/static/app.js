@@ -801,7 +801,13 @@ function renderHistoryRun(run) {
   const box = el("section", { class: "history-block" });
   box.append(el("h3", { class: "history-run", text: `${whenLabel(run.at)} (${run.mode_label})` }));
   const table = el("table", { class: "orders history" });
+  // Same column widths in every run's table (fixed layout), so the runs line up.
   table.append(
+    el(
+      "colgroup",
+      {},
+      ["side", "sym", "qty", "limit", "result", "fill", "fee"].map((k) => el("col", { class: `hc-${k}${k === "fee" ? " fee-col" : ""}` })),
+    ),
     el(
       "thead",
       {},
