@@ -1956,10 +1956,14 @@ function renderJob() {
     body.prepend(el("p", { class: "reason", text: "주문을 보내는 중이에요. 이 창을 닫아도 계속 보내요." }));
     foot.append(el("button", { type: "button", class: "btn", text: "닫기", onclick: closeDialog }));
   } else if (j.status === "question") {
-    foot.append(el("span", { class: "left", text: "위 확인 요청에 답해야 다음 주문으로 넘어가요." }));
+    foot.append(
+      el("span", { class: "left", text: "위 확인 요청에 답해야 다음 주문으로 넘어가요." }),
+      el("button", { type: "button", class: "btn", text: "닫기", onclick: closeDialog }),
+    );
   } else if (j.status === "sells_done") {
     body.prepend(el("p", { class: "reason", text: "매도 주문을 보냈어요. IBKR에서 체결된 걸 확인한 뒤 매수 계획을 계산하세요." }));
     foot.append(
+      el("button", { type: "button", class: "btn", text: "닫기", onclick: closeDialog }),
       el("button", { type: "button", class: "btn", text: "여기서 끝내기", onclick: finishJob }),
       el("button", { type: "button", class: "btn primary", text: "체결 확인했어요. 매수 계획 계산", onclick: buyPlan }),
     );
@@ -1975,6 +1979,7 @@ function renderJob() {
     for (const w of bp.warnings) body.append(el("p", { class: "fine", text: w }));
     for (const x of bp.problems) body.append(el("div", { class: "callout" }, icon("x", "critical"), el("p", { text: x })));
     foot.append(
+      el("button", { type: "button", class: "btn", text: "닫기", onclick: closeDialog }),
       el("button", { type: "button", class: "btn", text: "여기서 끝내기", onclick: finishJob }),
       el("button", { type: "button", class: "btn", text: "다시 계산", onclick: buyPlan }),
       el("button", {
@@ -2354,7 +2359,6 @@ function bind() {
   $("#refresh").addEventListener("click", () => loadHoldings(true));
   $("#tab-weights").addEventListener("click", () => setPane("weights"));
   $("#tab-chat").addEventListener("click", () => setPane("chat"));
-  $("#plan-close").addEventListener("click", closeDialog);
   $("#plan-dialog").addEventListener("close", () => (S.dialog = null));
   $("#open-plan").addEventListener("click", () => openPlan(false));
   $("#job-open").addEventListener("click", () => {
