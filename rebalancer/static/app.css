@@ -1186,14 +1186,6 @@ select {
   color: var(--muted);
 }
 
-.chat-note {
-  margin: 0 16px;
-  padding: 8px 10px;
-  border: 1.5px dashed var(--graphite);
-  border-radius: var(--r-s);
-  font-size: var(--fs-xs);
-  color: var(--ink-2);
-}
 
 .chat-log {
   flex: 1;
