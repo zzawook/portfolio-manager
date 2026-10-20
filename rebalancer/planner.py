@@ -155,11 +155,6 @@ def build_plan(
                 "작은 주문은 최소 수수료 때문에 비율이 커져요."
             )
 
-    if mode == CONTRIBUTION and cash < r.monthly_contribution * 0.5:
-        warnings.append(
-            f"현금({cash:,.2f})이 월 적립액({r.monthly_contribution:,.0f})의 절반보다 적어요. 입금이 됐는지 확인하세요."
-        )
-
     # What IBKR will convert from other currencies when the buys settle.
     buy_cost = sum(o.notional + o.fee for o in orders if o.side == BUY)
     sell_net = sum(o.notional - o.fee for o in orders if o.side == SELL)

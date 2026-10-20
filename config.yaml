@@ -14,7 +14,7 @@ broker:
     ca_file: ""                    # Gateway 인증서 파일. 채우면 그 인증서로 연결을 검증해요 (deploy/install-https.sh가 채워요)
 
 rules:
-  monthly_contribution: 3000       # 월 적립액 (입금 확인 경고에만 써요)
+  monthly_contribution: 3000       # 월 적립액 (주문 계획의 환전 수수료 예시에 써요)
   max_buy_orders: 3                # 정기 적립 때 한 번에 사는 종목 수 (최소 수수료 절약)
   min_order_value: 100             # 이보다 작은 주문은 안 보내요
   max_order_value: 5000            # 1회 주문 한도 (실수 방지)

@@ -1716,13 +1716,11 @@ function ordersTable(plan, { laterNote = false } = {}) {
 
 function renderPlan() {
   const p = S.plan;
-  const live = p.broker && p.broker.live;
   $("#plan-title").replaceChildren("주문 계획", el("span", { class: "mode-chip", text: p.mode_label }));
   const body = $("#plan-body");
   body.replaceChildren();
   body.append(el("p", { class: "reason", text: p.reason }));
 
-  if (live) body.append(el("div", { class: "callout" }, icon("warn", "critical"), el("p", { text: `${p.broker.label}예요. 실제 돈으로 주문이 나가요.` })));
   if (p.dirty)
     body.append(
       el("div", { class: "callout pencil" }, icon("info"), el("p", { text: "저장하지 않은 새 목표로 계산했어요. 주문을 보내면 새 목표도 함께 저장돼요." })),
