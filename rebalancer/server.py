@@ -159,13 +159,40 @@ def plan_view(cfg: Config, plan: Plan, problems: list[str]) -> dict:
 def holdings_view(cfg: Config, snap: AccountSnapshot, missing_conids: list[str]) -> dict:
     positions = []
     invested = 0.0
+    cost_total = value_total = 0.0  # holdings with both a price and a known cost
     for sym, qty in snap.positions.items():
         quote = snap.quotes.get(sym)
         price = quote.mark if quote else None
         value = qty * price if price else None
         if value:
             invested += value
-        positions.append({"symbol": sym, "quantity": qty, "price": price, "value": value})
+        cost = snap.costs.get(sym)
+        pnl = pnl_pct = None
+        if value is not None and cost and qty > 0:
+            pnl = value - cost
+            pnl_pct = pnl / cost * 100
+            cost_total += cost
+            value_total += value
+        positions.append(
+            {
+                "symbol": sym,
+                "quantity": qty,
+                "price": price,
+                "value": value,
+                "cost": cost,
+                "avg_cost": cost / qty if cost and qty else None,
+                "pnl": pnl,
+                "pnl_pct": pnl_pct,
+            }
+        )
+    returns = None
+    if cost_total > 0:
+        returns = {
+            "cost": cost_total,
+            "value": value_total,
+            "pnl": value_total - cost_total,
+            "pnl_pct": (value_total - cost_total) / cost_total * 100,
+        }
     prices = {sym: q.mark for sym, q in snap.quotes.items() if q.mark and sym in cfg.instruments}
     converted, fx_notes = fx_cash(cfg, snap)
     cash = snap.cash + converted
@@ -183,6 +210,7 @@ def holdings_view(cfg: Config, snap: AccountSnapshot, missing_conids: list[str])
         "invested": invested,
         "total": invested + cash,
         "positions": positions,
+        "returns": returns,
         "prices": prices,
         "unknown": list(snap.unknown_positions),
         "other_cash": dict(snap.other_cash),

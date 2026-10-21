@@ -101,7 +101,7 @@ class FakeClient:
 
     def positions(self):
         return [
-            {"conid": 1, "position": 10, "contractDesc": "VWRA"},
+            {"conid": 1, "position": 10, "contractDesc": "VWRA", "avgCost": 9.5},
             {"conid": 4, "position": 5, "contractDesc": "SMH"},
             {"conid": 999, "position": 3, "contractDesc": "TSLA"},
             {"conid": 2, "position": 0, "contractDesc": "AGGU"},
@@ -127,6 +127,7 @@ def test_snapshot_maps_conids_and_flags_unknown_positions():
     snap = b.snapshot()
     assert snap.positions == {"VWRA": 10, "SMH": 5}
     assert snap.unknown_positions == ["TSLA"]
+    assert snap.costs == {"VWRA": 95.0}  # SMH came without an average cost
     assert snap.cash == 3000.5
     assert set(snap.quotes) == {"VWRA", "AGGU", "IGLN", "SMH", "ZAPP", "WDGF"}
 

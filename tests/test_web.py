@@ -457,3 +457,23 @@ def test_a_page_left_open_across_a_restart_can_take_the_new_token(project):
     client.headers["X-Session-Token"] = token
     assert client.get("/api/state").status_code == 200
     assert client.get("/api/session/token", headers={"host": "evil.example"}).status_code == 403
+
+
+def test_holdings_show_gains_against_the_average_cost(project, tmp_path):
+    example = project / "examples" / "with-costs.yaml"
+    example.write_text(
+        "cash: 100\n"
+        "positions: {VWRA: 2, IGLN: 2}\n"
+        "avg_costs: {VWRA: 180.0, IGLN: 85.0}\n"
+        "quotes:\n"
+        "  VWRA: {bid: 189.9, ask: 190.1, last: 190.0}\n"
+        "  IGLN: {bid: 79.9, ask: 80.1, last: 80.0}\n",
+        encoding="utf-8",
+    )
+    _, client = client_for(project, example="with-costs.yaml")
+    h = client.get("/api/holdings").json()
+    by = {p["symbol"]: p for p in h["positions"]}
+    assert by["VWRA"]["avg_cost"] == 180.0 and round(by["VWRA"]["pnl"], 2) == 20.0
+    assert round(by["IGLN"]["pnl_pct"], 2) == round(-10 / 170 * 100, 2)
+    r = h["returns"]
+    assert r["cost"] == 530.0 and round(r["pnl"], 2) == 10.0

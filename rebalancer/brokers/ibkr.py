@@ -247,6 +247,7 @@ class IbkrBroker:
     def snapshot(self) -> AccountSnapshot:
         self.ensure_ready()
         positions: dict[str, float] = {}
+        costs: dict[str, float] = {}
         unknown: list[str] = []
         for p in self.client.positions():
             qty = float(p.get("position") or 0)
@@ -261,6 +262,10 @@ class IbkrBroker:
                 unknown.append(str(p.get("contractDesc") or p.get("ticker") or conid))
                 continue
             positions[sym] = positions.get(sym, 0.0) + qty
+            try:  # IBKR's average cost per share includes the commissions paid
+                costs[sym] = costs.get(sym, 0.0) + qty * float(p.get("avgCost"))
+            except (TypeError, ValueError):
+                pass
 
         ledger = self.client.ledger()
         ccy = self.cfg.base_currency
@@ -318,6 +323,7 @@ class IbkrBroker:
             fx_rates=fx_rates,
             pending=pending,
             tick_rules=dict(self._ticks),
+            costs=costs,
         )
 
     def order_details(self, coids: list[str]) -> dict[str, dict]:

@@ -94,6 +94,7 @@ class AccountSnapshot:
     fx_rates: dict[str, float] = field(default_factory=dict)  # other currency -> base currency (1 SGD = 0.78 USD)
     pending: list["PendingOrder"] = field(default_factory=list)  # sent but not yet filled
     tick_rules: dict[str, list[tuple[float, float]]] = field(default_factory=dict)  # symbol -> [(from price, tick)]
+    costs: dict[str, float] = field(default_factory=dict)  # symbol -> what the holding cost in total, fees included
 
 
 @dataclass

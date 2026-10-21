@@ -34,6 +34,10 @@ class MockBroker:
             PendingOrder(str(o["symbol"]).upper(), str(o.get("side", "BUY")).upper(), float(o["quantity"]), float(o["price"]), "Submitted")
             for o in (raw.get("pending") or [])
         ]
+        # Optional: average cost per share, e.g. avg_costs: {VWRA: 180.5}
+        self.costs = {
+            str(k).upper(): float(v) * self.positions.get(str(k).upper(), 0.0) for k, v in (raw.get("avg_costs") or {}).items()
+        }
         self.allow = cfg.allowlist
         self.submitted: list[tuple[str, Order]] = []
 
@@ -52,6 +56,7 @@ class MockBroker:
             other_cash=dict(self.other_cash),
             fx_rates=dict(self.fx_rates),
             pending=list(self.pending),
+            costs={s: c for s, c in self.costs.items() if s in known},
         )
 
     def order_details(self, coids: list[str]) -> dict[str, dict]:
@@ -84,9 +89,13 @@ class MockBroker:
             used = min(need, self.other_cash[cur])
             self.other_cash[cur] -= used
             self.cash += used * rate / (1 + self.fx_markup)
+        held = self.positions.get(order.symbol, 0)
         if order.side == BUY:
-            self.positions[order.symbol] = self.positions.get(order.symbol, 0) + order.quantity
+            self.costs[order.symbol] = self.costs.get(order.symbol, 0.0) + order.notional + order.fee
+            self.positions[order.symbol] = held + order.quantity
         else:
-            self.positions[order.symbol] = self.positions.get(order.symbol, 0) - order.quantity
+            if held > 0:  # what is left keeps its average cost
+                self.costs[order.symbol] = self.costs.get(order.symbol, 0.0) * max(held - order.quantity, 0) / held
+            self.positions[order.symbol] = held - order.quantity
         self.submitted.append((client_order_id, order))
         return {"status": "submitted", "order_id": f"MOCK-{len(self.submitted)}", "detail": "모의 체결"}

@@ -18,6 +18,8 @@
   --other: #a7abb2;
   --good: #0ca30c;
   --good-text: #006300;
+  --up: #c62828; /* gains in red, losses in blue, as Korean brokers show them */
+  --down: #1e5bd6;
   --warning: #fab219;
   --critical: #d03b3b;
   --backdrop: rgba(12, 17, 26, 0.45);
@@ -70,6 +72,8 @@
     --s7: #9085e9;
     --s8: #e66767;
     --good-text: #0ca30c;
+    --up: #ff6b6b;
+    --down: #6aa6ff;
   }
 }
 
@@ -97,6 +101,8 @@
   --s7: #9085e9;
   --s8: #e66767;
   --good-text: #0ca30c;
+  --up: #ff6b6b;
+  --down: #6aa6ff;
 }
 
 /* Base ------------------------------------------------------------------- */
@@ -674,6 +680,39 @@ select {
 
 .pane-switch {
   display: none;
+}
+
+/* Returns ------------------------------------------------------------------ */
+
+.returns {
+  margin-top: 36px;
+  padding-top: 28px;
+  border-top: 1px solid var(--rule);
+}
+
+.returns-total {
+  font-size: var(--fs-m);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.returns-total small {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+}
+
+.returns .table-wrap {
+  margin-top: 12px;
+}
+
+.up { color: var(--up); }
+.down { color: var(--down); }
+
+table.returns-table tfoot td {
+  font-weight: 700;
+  border-bottom: 0;
 }
 
 .weights {

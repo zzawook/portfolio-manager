@@ -660,6 +660,86 @@ function renderOverview() {
     $("#donut-hint").textContent = "종목을 누르면 아래 목록에서 찾아 줘요. Esc를 누르면 전체로 돌아가요.";
   }
   renderNotice();
+  renderReturns();
+}
+
+function signedUsd(v) {
+  const n = Number(v) || 0;
+  return `${n > 0 ? "+" : n < 0 ? "-" : ""}${usd(Math.abs(n), 2)}`;
+}
+
+function toneOf(v) {
+  return v > 0.005 ? "up" : v < -0.005 ? "down" : "";
+}
+
+// Gains and losses on what is held now, against IBKR's average cost.
+function renderReturns() {
+  const box = $("#returns");
+  const H = S.holdings;
+  const rows = ((H && H.positions) || []).filter((p) => p.pnl !== null && p.pnl !== undefined);
+  if (!H || !H.returns || !rows.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const R = H.returns;
+  $("#returns-total").replaceChildren(
+    el("span", { class: toneOf(R.pnl), text: `${signedUsd(R.pnl)} (${signed(R.pnl_pct, 2)}%)` }),
+    el("small", { text: `투자 원금 ${usd(R.cost, 2)}` }),
+  );
+  const table = el("table", { class: "orders returns-table" });
+  table.append(
+    el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        el("th", { text: "종목" }),
+        el("th", { class: "r", text: "수량" }),
+        el("th", { class: "r", text: "평균 단가" }),
+        el("th", { class: "r", text: "현재가" }),
+        el("th", { class: "r fee-col", text: "평가 금액" }),
+        el("th", { class: "r", text: "손익" }),
+        el("th", { class: "r", text: "수익률" }),
+      ),
+    ),
+    el(
+      "tbody",
+      {},
+      rows
+        .sort((a, b) => (b.value || 0) - (a.value || 0))
+        .map((p) =>
+          el(
+            "tr",
+            {},
+            el("td", { text: p.symbol }),
+            el("td", { class: "r num", text: plain(p.quantity) }),
+            el("td", { class: "r num", text: usd(p.avg_cost, 2) }),
+            el("td", { class: "r num", text: usd(p.price, 2) }),
+            el("td", { class: "r num fee-col", text: usd(p.value, 2) }),
+            el("td", { class: `r num ${toneOf(p.pnl)}`, text: signedUsd(p.pnl) }),
+            el("td", { class: `r num ${toneOf(p.pnl)}`, text: `${signed(p.pnl_pct, 2)}%` }),
+          ),
+        ),
+    ),
+    el(
+      "tfoot",
+      {},
+      el(
+        "tr",
+        {},
+        el("td", { text: "합계" }),
+        el("td"),
+        el("td"),
+        el("td"),
+        el("td", { class: "r num fee-col", text: usd(R.value, 2) }),
+        el("td", { class: `r num ${toneOf(R.pnl)}`, text: signedUsd(R.pnl) }),
+        el("td", { class: `r num ${toneOf(R.pnl)}`, text: `${signed(R.pnl_pct, 2)}%` }),
+      ),
+    ),
+  );
+  $("#returns-body").replaceChildren(table);
 }
 
 function renderNotice() {
