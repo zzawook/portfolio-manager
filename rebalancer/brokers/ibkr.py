@@ -249,6 +249,7 @@ class IbkrBroker:
         positions: dict[str, float] = {}
         costs: dict[str, float] = {}
         unknown: list[str] = []
+        unknown_qty: dict[str, float] = {}
         for p in self.client.positions():
             qty = float(p.get("position") or 0)
             if qty == 0:
@@ -259,7 +260,9 @@ class IbkrBroker:
                 conid = None
             sym = self.symbol_by_conid.get(conid)
             if sym is None:
-                unknown.append(str(p.get("contractDesc") or p.get("ticker") or conid))
+                name = str(p.get("contractDesc") or p.get("ticker") or conid)
+                unknown.append(name)
+                unknown_qty[name] = unknown_qty.get(name, 0.0) + qty
                 continue
             positions[sym] = positions.get(sym, 0.0) + qty
             try:  # IBKR's average cost per share includes the commissions paid
@@ -319,6 +322,7 @@ class IbkrBroker:
             positions=positions,
             quotes=quotes,
             unknown_positions=unknown,
+            unknown_quantities=unknown_qty,
             other_cash=other_cash,
             fx_rates=fx_rates,
             pending=pending,

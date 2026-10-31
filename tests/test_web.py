@@ -545,3 +545,44 @@ def test_a_past_conversation_can_be_continued(project):
     saved = client.get(f"/api/chats/{first}").json()
     assert [m["role"] for m in saved["transcript"]] == ["user", "assistant", "user", "assistant"]
     assert client.post("/api/chats/" + "0" * 32 + "/resume").status_code == 404
+
+
+def test_the_chat_sees_share_counts_pending_orders_and_holdings_outside_the_list(project):
+    example = project / "examples" / "chat-holdings.yaml"
+    example.write_text(
+        "cash: 500\n"
+        "positions: {VWRA: 3, AGGU: 30, TSLA: 4}\n"
+        "avg_costs: {VWRA: 180.0}\n"
+        "pending:\n"
+        "  - {symbol: SMH, side: BUY, quantity: 1, price: 101.4}\n"
+        "quotes:\n"
+        "  VWRA: {bid: 189.9, ask: 190.1, last: 190.0}\n"
+        "  AGGU: {bid: 5.84, ask: 5.86, last: 5.85}\n"
+        "  SMH: {bid: 101.0, ask: 101.2, last: 101.1}\n",
+        encoding="utf-8",
+    )
+    ctx, _ = client_for(project, example="chat-holdings.yaml")
+    h = ctx.assistant_context()["portfolio"]["holdings"]  # fetched even though the screen never asked
+    by = {p["symbol"]: p for p in h["positions"]}
+    assert by["VWRA"]["quantity"] == 3 and by["VWRA"]["avg_cost"] == 180.0 and by["AGGU"]["quantity"] == 30
+    assert h["pending_orders"] == [{"symbol": "SMH", "side": "BUY", "quantity": 1.0, "limit_price": 101.4}]
+    assert h["not_in_list"] == [{"name": "TSLA", "quantity": 4.0}]
+
+
+def test_the_chat_uses_the_old_holdings_for_a_while_when_a_fetch_fails(project, monkeypatch):
+    from rebalancer.server import ApiError
+
+    ctx, client = client_for(project)
+    client.get("/api/holdings")
+    ctx._holdings["ts"] -= 3600  # an hour old: the chat fetches again
+    calls = []
+
+    def down(refresh=False):
+        calls.append(refresh)
+        raise ApiError(502, "IBKR 로그인이 필요해요.")
+
+    monkeypatch.setattr(ctx, "holdings", down)
+    h = ctx.draft_overview()["holdings"]
+    assert h["positions"] and "IBKR 로그인이 필요해요" in h["note"]
+    ctx.draft_overview()
+    assert calls == [True]  # not tried again right away

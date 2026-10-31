@@ -109,6 +109,7 @@ class AccountSnapshot:
     positions: dict[str, float]
     quotes: dict[str, Quote]
     unknown_positions: list[str] = field(default_factory=list)
+    unknown_quantities: dict[str, float] = field(default_factory=dict)  # same names -> shares held
     other_cash: dict[str, float] = field(default_factory=dict)  # cash in other currencies (e.g. SGD)
     fx_rates: dict[str, float] = field(default_factory=dict)  # other currency -> base currency (1 SGD = 0.78 USD)
     pending: list["PendingOrder"] = field(default_factory=list)  # sent but not yet filled

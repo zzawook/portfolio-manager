@@ -53,6 +53,7 @@ class MockBroker:
             positions=known,
             quotes=dict(self.quotes),
             unknown_positions=unknown,
+            unknown_quantities={s: self.positions[s] for s in unknown},
             other_cash=dict(self.other_cash),
             fx_rates=dict(self.fx_rates),
             pending=list(self.pending),

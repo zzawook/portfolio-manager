@@ -61,6 +61,8 @@ log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 PLAN_TTL_SECONDS = 10 * 60
 HOLDINGS_TTL_SECONDS = 60
+CHAT_HOLDINGS_MAX_AGE = 300  # the chat fetches holdings again when the screen's copy is older
+CHAT_HOLDINGS_RETRY = 120  # after a failed fetch, the chat uses the old copy this long
 SIDE_LABELS = {"BUY": "매수", "SELL": "매도"}
 
 
@@ -226,6 +228,7 @@ def holdings_view(cfg: Config, snap: AccountSnapshot, missing_conids: list[str])
         "returns": returns,
         "prices": prices,
         "unknown": list(snap.unknown_positions),
+        "unknown_quantities": dict(snap.unknown_quantities),
         "other_cash": dict(snap.other_cash),
         "pending": [
             {"symbol": o.symbol, "side": o.side, "side_label": SIDE_LABELS.get(o.side, o.side), "quantity": o.quantity, "price": o.price, "status": o.status}
@@ -234,6 +237,45 @@ def holdings_view(cfg: Config, snap: AccountSnapshot, missing_conids: list[str])
         "missing_conids": missing_conids,
         "unpriced": [p["symbol"] for p in positions if p["value"] is None],
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def holdings_for_chat(h: dict) -> dict:
+    """The account as the chat sees it: every holding with its share count, so it can
+    answer about quantities or fix a holding at what is held now."""
+    total = h["total"]
+
+    def pct(v: Optional[float]) -> float:
+        return round(v / total * 100, 2) if v else 0.0
+
+    def money(v: Optional[float]) -> Optional[float]:
+        return round(v, 2) if v is not None else None
+
+    return {
+        "as_of": h["fetched_at"],
+        "total_value": round(total, 2),
+        "cash": round(h["cash"], 2),
+        "cash_pct": pct(h["cash"]),
+        "other_currency_cash": h.get("other_cash") or {},
+        "positions": [
+            {
+                "symbol": p["symbol"],
+                "quantity": p["quantity"],
+                "price": money(p["price"]),
+                "value": money(p["value"]),
+                "weight_pct": pct(p["value"]),
+                "avg_cost": money(p.get("avg_cost")),
+                "gain_pct": round(p["pnl_pct"], 2) if p.get("pnl_pct") is not None else None,
+            }
+            for p in h["positions"]
+        ],
+        "pending_orders": [
+            {"symbol": o["symbol"], "side": o["side"], "quantity": o["quantity"], "limit_price": o["price"]}
+            for o in h.get("pending") or []
+        ],
+        "not_in_list": [
+            {"name": name, "quantity": (h.get("unknown_quantities") or {}).get(name)} for name in h.get("unknown") or []
+        ],
     }
 
 
@@ -274,6 +316,7 @@ class App:
         self.question_timeout = question_timeout
         self.port = port
         self._holdings: Optional[dict] = None
+        self._chat_holdings_failed = (0.0, "")  # when the chat last failed to fetch holdings, and why
         self.webauth: Optional[WebAuth] = None  # set by serve() / create_app()
         self._last_reauth = 0.0
         self._outcomes_cache: Optional[tuple] = None
@@ -923,10 +966,32 @@ class App:
 
     # What the assistant can see and do (AssistantHost) ---------------------------
 
+    def _holdings_for_chat(self) -> tuple[Optional[dict], str]:
+        """Holdings for the chat: the screen's copy while it is recent, otherwise fetched
+        again (read only). After a failed fetch the old copy is used for a while, so a
+        logged-out IBKR session does not slow every chat turn."""
+        with self.lock:
+            cached = self._holdings
+        old = cached["view"] if cached else None
+        now = time.time()
+        if cached and now - cached["ts"] < CHAT_HOLDINGS_MAX_AGE:
+            return old, ""
+        failed_at, why = self._chat_holdings_failed
+        if now - failed_at < CHAT_HOLDINGS_RETRY:
+            return old, why
+        try:
+            return self.holdings(refresh=True), ""
+        except Exception as e:  # ApiError from IBKR, or the Gateway being down
+            why = f"잔고를 새로 불러오지 못했어요 ({getattr(e, 'message', None) or e})." + (
+                " 아래는 그 전에 불러온 잔고예요." if old else ""
+            )
+            self._chat_holdings_failed = (now, why)
+            return old, why
+
     def draft_overview(self) -> dict:
+        holdings, holdings_note = self._holdings_for_chat()
         with self.lock:
             view = self.draft.view()
-            holdings = self._holdings["view"] if self._holdings else None
         portfolio = view["portfolio"]
         allocated = {a["symbol"] for a in portfolio["allocations"]} | {f["symbol"] for f in portfolio["fixed"]}
         sleeves = {CORE: 0.0, SATELLITE: 0.0}
@@ -943,17 +1008,11 @@ class App:
             "unsaved_changes": [c["text"] for c in view["changes"]],
         }
         if holdings and holdings["total"] > 0:
-            total = holdings["total"]
-            overview["holdings"] = {
-                "as_of": holdings["fetched_at"],
-                "total_value": round(total, 2),
-                "cash_pct": round(holdings["cash"] / total * 100, 2),
-                "weights_pct": {
-                    p["symbol"]: round(p["value"] / total * 100, 2) for p in holdings["positions"] if p["value"]
-                },
-            }
+            overview["holdings"] = holdings_for_chat(holdings)
+            if holdings_note:
+                overview["holdings"]["note"] = holdings_note
         else:
-            overview["holdings"] = "잔고를 아직 불러오지 않았어요."
+            overview["holdings"] = holdings_note or "잔고를 아직 불러오지 않았어요."
         return overview
 
     def assistant_context(self) -> dict:
