@@ -586,3 +586,21 @@ def test_the_chat_uses_the_old_holdings_for_a_while_when_a_fetch_fails(project, 
     assert h["positions"] and "IBKR 로그인이 필요해요" in h["note"]
     ctx.draft_overview()
     assert calls == [True]  # not tried again right away
+
+
+def test_a_ticker_the_chat_adds_on_ibkr_gets_its_conid(project, monkeypatch):
+    monkeypatch.setenv("IBKR_ACCOUNT_ID", "DU123")
+    ctx = App(project / "config.yaml", broker_kind="ibkr", today=date(2027, 1, 5), gateway=FakeGateway())
+    instrument = {"name": "Xtrackers Nasdaq 100", "exchange": "LSE", "currency": "USD"}
+    text = ctx.set_fixed(symbol="XNAS", mode="amount", value=1000, instrument=instrument)
+    assert text.endswith("(IBKR conid 999, LSEETF USD 자동 입력)")
+    inst = next(i for i in ctx.draft.portfolio["instruments"] if i["symbol"] == "XNAS")
+    assert inst["conid"] == 999
+
+    class NoMatch(FakeGateway):
+        def search_stock(self, symbol):
+            return {symbol: [{"name": symbol, "contracts": [{"conid": 7, "exchange": "NASDAQ"}]}]}
+
+    ctx = App(project / "config.yaml", broker_kind="ibkr", today=date(2027, 1, 5), gateway=NoMatch())
+    text = ctx.set_fixed(symbol="XNAS", mode="amount", value=1000, instrument=instrument)
+    assert "conid는 비워 뒀어요" in text

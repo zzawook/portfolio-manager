@@ -50,7 +50,9 @@ def test_fixed_shares_are_bought_up_to_the_count():
     cfg = make_config(fixed_raw([{"symbol": "CSPX", "shares": 4}], vwra=20))
     plan = build_plan(cfg, snapshot(10000, prices=PRICES_CSPX), FEB)
     buy = next(o for o in plan.orders if o.symbol == "CSPX")
-    assert buy.side == BUY and 1 <= buy.quantity <= 4
+    assert buy.side == BUY and buy.quantity == 4  # the limit's buffer does not cost a share
+    held_three = build_plan(cfg, snapshot(600, {"CSPX": 3}, prices=PRICES_CSPX), FEB)
+    assert next(o for o in held_three.orders if o.symbol == "CSPX").quantity == 1
     assert plan.target_weights["CSPX"] == pytest.approx(2000 / (10000 - cfg.rules.cash_reserve))
 
 
@@ -122,3 +124,27 @@ def test_draft_adds_and_saves_a_fixed_holding(tmp_path):
     assert [(f.symbol, f.shares, f.label) for f in saved.fixed] == [("CSPX", 4.0, "S&P")]
     assert "fixed:" in (tmp_path / "portfolio.yaml").read_text(encoding="utf-8")
     assert Draft(saved).changes() == []
+
+
+def test_a_fixed_amount_below_one_share_says_why_nothing_is_bought():
+    prices = {**PRICES, "CSPX": 1636.2}
+    cfg = make_config(fixed_raw([{"symbol": "CSPX", "amount": 1197}], vwra=20))
+    plan = build_plan(cfg, snapshot(1200, prices=prices), FEB)
+    assert not [o for o in plan.orders if o.symbol == "CSPX"]
+    assert any(w.startswith("CSPX: 1주 가격") and "주 수로 고정" in w for w in plan.warnings)
+
+
+def test_a_fixed_holding_short_of_cash_or_below_the_minimum_order_is_explained():
+    cfg = make_config(fixed_raw([{"symbol": "CSPX", "shares": 2}], vwra=20))
+    plan = build_plan(cfg, snapshot(300, prices=PRICES_CSPX), FEB)
+    assert any(w.startswith("CSPX: 쓸 수 있는 현금") for w in plan.warnings)
+    cheap = {**PRICES, "CSPX": 50.0}
+    plan = build_plan(make_config(fixed_raw([{"symbol": "CSPX", "shares": 1}], vwra=20)), snapshot(5000, prices=cheap), FEB)
+    assert any("최소 주문 금액" in w and w.startswith("CSPX") for w in plan.warnings)
+
+
+def test_a_plan_without_any_order_says_what_stood_in_the_way():
+    expensive = {s: 4000.0 for s in PRICES}
+    plan = build_plan(make_config(), snapshot(3000, prices=expensive), FEB)
+    assert plan.orders == []
+    assert any("1주 가격" in w for w in plan.warnings)

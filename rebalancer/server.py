@@ -257,6 +257,7 @@ def holdings_for_chat(h: dict) -> dict:
         "cash": round(h["cash"], 2),
         "cash_pct": pct(h["cash"]),
         "other_currency_cash": h.get("other_cash") or {},
+        "prices": {s: round(p, 4) for s, p in (h.get("prices") or {}).items()},
         "positions": [
             {
                 "symbol": p["symbol"],
@@ -1024,7 +1025,8 @@ class App:
 
     def set_allocation(self, **kwargs: Any) -> str:
         with self.lock:
-            return self.draft.set_allocation(**kwargs)
+            text = self.draft.set_allocation(**kwargs)
+        return text + self._fill_conid(str(kwargs.get("symbol", "")))
 
     def remove_allocation(self, sleeve: str, symbol: str) -> str:
         held = self._is_held(symbol.strip().upper())
@@ -1033,7 +1035,30 @@ class App:
 
     def set_fixed(self, **kwargs: Any) -> str:
         with self.lock:
-            return self.draft.set_fixed(**kwargs)
+            text = self.draft.set_fixed(**kwargs)
+        return text + self._fill_conid(str(kwargs.get("symbol", "")))
+
+    def _fill_conid(self, symbol: str) -> str:
+        """A ticker the chat put in without a conid: on IBKR, fill it in when exactly one
+        listing matches the exchange and currency. Returns a note for the change text."""
+        symbol = symbol.strip().upper()
+        if self.kind != "ibkr":
+            return ""
+        with self.lock:
+            inst = next((i for i in self.draft.portfolio["instruments"] if i["symbol"] == symbol), None)
+        if inst is None or inst.get("conid"):
+            return ""
+        try:
+            matches = [c for c in self.find_contracts(symbol, inst.get("exchange") or "LSE") if c["recommended"]]
+        except ApiError:
+            matches = []
+        if len(matches) != 1:
+            found = f"맞는 후보가 {len(matches)}개라" if matches else "IBKR에서 맞는 상품을 찾지 못해서"
+            return f". {found} conid는 비워 뒀어요. find_contracts로 확인해서 instrument.conid로 넣어 주세요"
+        c = matches[0]
+        with self.lock:
+            self.draft.set_conid(symbol, c["conid"])
+        return f" (IBKR conid {c['conid']}, {c['exchange']} {c['currency']} 자동 입력)"
 
     def remove_fixed(self, symbol: str) -> str:
         held = self._is_held(symbol.strip().upper())

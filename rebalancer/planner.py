@@ -274,6 +274,7 @@ def _buy_orders(
     """Fill the largest shortfalls first, in whole shares, within the cash on hand."""
     r = cfg.rules
     ticks = ticks or {}
+    fixed = {f.symbol: f for f in cfg.fixed}
     shortfalls = []
     for sym, weight in targets.items():
         if sym not in marks:
@@ -281,10 +282,13 @@ def _buy_orders(
         gap = weight * total_for_targets - values.get(sym, 0.0)
         if gap >= r.min_order_value:
             shortfalls.append((gap, sym))
+        elif sym in fixed:
+            _warn_small_fixed(fixed[sym], gap, values.get(sym, 0.0) / marks[sym], r.min_order_value, warnings)
     shortfalls.sort(reverse=True)
 
     orders: list[Order] = []
     remaining = cash_available
+    first_miss: Optional[str] = None
     for gap, sym in shortfalls:
         if len(orders) >= max_orders:
             break
@@ -292,8 +296,14 @@ def _buy_orders(
         if not ref:
             continue
         limit = round_to_tick(ref * (1 + r.limit_buffer_pct / 100), ticks.get(sym), up=True)
-        budget = min(gap, remaining, r.max_order_value)
-        qty = math.floor(budget / limit)
+        cap = min(remaining, r.max_order_value)
+        f = fixed.get(sym)
+        if f is not None and f.shares is not None:
+            # Count shares, not money: the limit's buffer must not cost the last share.
+            missing = math.floor(f.shares - values.get(sym, 0.0) / marks[sym] + 1e-9)
+            qty = min(missing, math.floor(cap / limit))
+        else:
+            qty = math.floor(min(gap, cap) / limit)
         fee = 0.0
         while qty > 0:  # the estimated commission comes out of the same cash
             fee = cfg.fees.estimate(qty * limit)
@@ -301,15 +311,46 @@ def _buy_orders(
                 break
             qty -= 1
         if qty <= 0:
+            why = _why_not_bought(sym, gap, limit, remaining, f is not None and f.amount is not None)
+            if f is not None:
+                warnings.append(why)
+            elif first_miss is None:
+                first_miss = why
             continue
         notional = qty * limit
         if notional < r.min_order_value:
             continue
-        if gap > r.max_order_value and budget == r.max_order_value:
+        if gap > r.max_order_value and cap == r.max_order_value:
             warnings.append(f"{sym}: 1회 주문 한도 {r.max_order_value:,.0f}에 걸려서 일부만 사요.")
         orders.append(Order(sym, BUY, qty, limit, fee))
         remaining -= notional + fee
+    if not orders and first_miss:
+        warnings.append(first_miss)
     return orders, remaining
+
+
+def _why_not_bought(sym: str, gap: float, limit: float, cash: float, fixed_amount: bool) -> str:
+    if fixed_amount and limit > gap:
+        return (
+            f"{sym}: 1주 가격(약 {limit:,.2f})이 고정 금액까지 모자란 금액({gap:,.2f})보다 커서 살 수 없어요. "
+            "금액을 1주 가격 이상으로 올리거나 주 수로 고정하세요."
+        )
+    if limit > gap:
+        return f"{sym}: 1주 가격(약 {limit:,.2f})이 모자란 금액({gap:,.2f})보다 커서 이번에는 사지 않아요."
+    return f"{sym}: 쓸 수 있는 현금({max(cash, 0.0):,.2f})이 1주 가격(약 {limit:,.2f})보다 적어서 이번에는 못 사요."
+
+
+def _warn_small_fixed(f, gap: float, held: float, min_order: float, warnings: list[str]) -> None:
+    """A fixed holding still short of its size, by less than the smallest order the app sends."""
+    if f.shares is not None and f.shares - held >= 1 - 1e-9:
+        warnings.append(
+            f"{f.symbol}: 고정 수량까지 {math.floor(f.shares - held + 1e-9)}주가 모자라지만 "
+            f"주문 금액({max(gap, 0.0):,.2f})이 최소 주문 금액({min_order:,.0f})보다 작아서 사지 않아요 (rules.min_order_value)."
+        )
+    elif f.amount is not None and held <= 0 and gap > 0:
+        warnings.append(
+            f"{f.symbol}: 고정 금액({f.amount:,.2f})이 최소 주문 금액({min_order:,.0f})보다 작아서 사지 않아요 (rules.min_order_value)."
+        )
 
 
 def _rebalance_orders(
