@@ -4,7 +4,7 @@ Jae Hyeok's personal app that keeps an IBKR account at target ETF weights (core/
 
 ## Layout
 
-- `rebalancer/planner.py`: monthly buys (most underweight first, at most `max_buy_orders`) and rebalances
+- `rebalancer/planner.py`: monthly buys (most underweight first, at most `max_buy_orders`) and rebalances. Fixed holdings (`fixed:` in portfolio.yaml, shares or amount) are fitted first; the % targets are shares of the whole account and get scaled to fill what is left
 - `rebalancer/jobs.py`, `execute.py`: order jobs; every IBKR warning waits for a human answer
 - `rebalancer/brokers/`: `mock` (example files) and `ibkr` (Client Portal Gateway on https://127.0.0.1:5000)
 - `rebalancer/server.py` + `static/`: FastAPI web screen on 127.0.0.1 (Host check, per-run session token, CSP). From outside it is reached through Caddy (HTTPS) with a password (`webauth.py`)

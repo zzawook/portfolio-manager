@@ -10,6 +10,11 @@ Two modes:
 
 Instruments that stay in the list without a target ("exits") count as a 0% target
 while they are held: never bought, and sold in full at the next rebalance.
+
+Fixed holdings are kept at a size instead of a weight: a number of shares (bought up
+to it, never sold) or an amount of money (bought up to it, trimmed back in a
+rebalance). The % targets are shares of the whole account; when they don't add up to
+exactly what the fixed holdings leave, they are scaled in proportion to fill it.
 """
 
 from __future__ import annotations
@@ -96,6 +101,8 @@ def build_plan(
     r = cfg.rules
     snap, pending_notes = apply_pending(cfg, snap)
     targets = {s: pct / 100 for s, pct in cfg.symbol_targets().items()}
+    for f in cfg.fixed:
+        targets[f.symbol] = 0.0  # set once prices and the total are known
     held_exits = [s for s in cfg.exit_symbols if snap.positions.get(s, 0) > 0]
     for sym in held_exits:
         targets[sym] = 0.0
@@ -126,11 +133,13 @@ def build_plan(
         raise PlanError("평가할 자산과 현금이 없어요.")
 
     current = {s: values.get(s, 0.0) / total for s in targets}
+    cash_available = max(0.0, cash - r.cash_reserve)
+    keep = _fit_fixed(cfg, targets, marks, values, invested + cash_available, warnings)
 
     if force_mode == REBALANCE_BUYS:
         mode, reason = REBALANCE_BUYS, "매도 체결 후 남은 현금으로 모자란 종목을 사요."
     else:
-        mode, reason = _choose_mode(cfg, current, targets, invested, today, last_rebalance_year, force_mode)
+        mode, reason = _choose_mode(cfg, current, targets, invested, today, last_rebalance_year, force_mode, keep)
 
     if mode != REBALANCE:
         for sym in held_exits:
@@ -138,9 +147,8 @@ def build_plan(
                 f"{sym}: 목표에서 뺀 종목이에요. 매도는 리밸런싱 때 해요. 지금 정리하려면 매도 포함 리밸런싱으로 계산하세요."
             )
 
-    cash_available = max(0.0, cash - r.cash_reserve)
     if mode == REBALANCE:
-        orders = _rebalance_orders(cfg, snap, targets, marks, values, invested + cash_available, warnings)
+        orders = _rebalance_orders(cfg, snap, targets, marks, values, invested + cash_available, warnings, keep)
     else:
         max_orders = r.max_buy_orders if mode == CONTRIBUTION else len(targets)
         orders, _ = _buy_orders(
@@ -179,6 +187,48 @@ def build_plan(
     )
 
 
+def _fit_fixed(
+    cfg: Config,
+    targets: dict[str, float],
+    marks: dict[str, float],
+    values: dict[str, float],
+    base: float,
+    warnings: list[str],
+) -> set[str]:
+    """Turn fixed holdings into weights of `base` (what the targets are measured against)
+    and fit the % targets into what they leave. Returns the symbols never to sell."""
+    keep = {f.symbol for f in cfg.fixed if f.shares is not None}
+    if not cfg.fixed or base <= 0:
+        return keep
+    fixed_syms = cfg.fixed_symbols
+    footprint = 0.0
+    for f in cfg.fixed:
+        if f.shares is not None:
+            mark = marks.get(f.symbol)
+            if mark is None:
+                continue
+            want = f.shares * mark
+            footprint += max(want, values.get(f.symbol, 0.0))  # extra shares are kept, not sold
+        else:
+            want = f.amount or 0.0
+            footprint += want
+        targets[f.symbol] = want / base
+    pct_syms = [s for s, w in targets.items() if s not in fixed_syms and w > 0]
+    pct_sum = sum(targets[s] for s in pct_syms)
+    room = max(0.0, 1 - footprint / base)
+    if footprint >= base:
+        warnings.append("고정 종목이 투자할 수 있는 금액보다 커서, 다른 종목은 사지 않아요.")
+    if pct_sum > 0 and abs(pct_sum - room) > 0.005:
+        factor = room / pct_sum
+        for s in pct_syms:
+            targets[s] *= factor
+        warnings.append(
+            f"고정 종목이 지금 전체의 {footprint / base * 100:.1f}%예요. 다른 목표 합계 {pct_sum * 100:.1f}%를 "
+            f"남은 {room * 100:.1f}%에 맞춰 비율대로 {'늘려서' if factor > 1 else '줄여서'} 계산했어요."
+        )
+    return keep
+
+
 def _choose_mode(
     cfg: Config,
     current: dict[str, float],
@@ -187,6 +237,7 @@ def _choose_mode(
     today: date,
     last_rebalance_year: Optional[int],
     force_mode: Optional[str],
+    keep: Optional[set[str]] = None,
 ) -> tuple[str, str]:
     r = cfg.rules
     if force_mode == REBALANCE:
@@ -195,7 +246,8 @@ def _choose_mode(
         return CONTRIBUTION, (
             f"투자 금액이 {r.min_value_for_rebalance:,.0f} 미만이라 매도 없이 모자란 종목부터 사요."
         )
-    drift_pp, sym = max(((current[s] - targets[s]) * 100, s) for s in targets)
+    # Holdings that are never sold (fixed in shares) can't trigger a rebalance.
+    drift_pp, sym = max((((current[s] - targets[s]) * 100, s) for s in targets if s not in (keep or set())), default=(0.0, ""))
     if drift_pp >= r.drift_threshold_pp:
         if targets[sym] == 0:
             return REBALANCE, (
@@ -268,13 +320,14 @@ def _rebalance_orders(
     values: dict[str, float],
     investable_total: float,
     warnings: list[str],
+    keep: Optional[set[str]] = None,
 ) -> list[Order]:
     r = cfg.rules
     ticks = snap.tick_rules
     sells: list[Order] = []
     proceeds = 0.0
     for sym, weight in targets.items():
-        if sym not in marks:
+        if sym not in marks or sym in (keep or set()):
             continue
         excess = values.get(sym, 0.0) - weight * investable_total
         if excess < r.min_order_value:

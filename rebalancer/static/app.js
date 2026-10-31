@@ -5,11 +5,28 @@
 let TOKEN = document.querySelector('meta[name="session-token"]').content;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SLEEVES = ["core", "satellite"];
-const SLEEVE_LABEL = { core: "코어", satellite: "위성", exit: "정리 대상", cash: "현금" };
+const SLEEVE_LABEL = { core: "코어", satellite: "위성", fixed: "고정", exit: "정리 대상", cash: "현금" };
 const SLEEVE_NOTE = {
   core: "예측 없이 오래 유지하는 자리예요.",
   satellite: "매크로 판단을 담는 자리예요. 이유와 틀렸다고 볼 조건이 꼭 있어야 해요.",
+  fixed: "% 대신 주 수나 금액으로 유지하는 종목이에요. 다른 종목의 % 목표는 전체 계좌 기준이라, 합계가 100%에서 고정 종목 비중을 뺀 만큼이면 맞아요.",
 };
+const FIXED_UNIT = { shares: "주", amount: "USD" };
+
+// What blocks saving: without fixed holdings the % targets must add up to 100%; with
+// them, to no more than 100% (a gap only makes the plan scale the % targets).
+function sumProblem(m) {
+  if (m.fixedRows.length) return m.sum > 100.01 ? `합계가 ${plain(m.sum)}%예요. 고정 종목이 있으면 100%보다 작아야 저장하고 주문할 수 있어요.` : "";
+  return Math.abs(m.sum - 100) > 0.01 ? `합계가 ${plain(m.sum)}%예요. 100%로 맞춰야 저장하고 주문할 수 있어요.` : "";
+}
+
+function sumHint() {
+  return (S.draft.portfolio.fixed || []).length ? "합계를 100%에서 고정 종목 비중을 뺀 만큼으로 맞춰 주세요." : "합계를 100%로 맞춰 주세요.";
+}
+
+function fixedSize(f) {
+  return f.mode === "shares" ? `${plain(f.size)}주` : usd(f.size);
+}
 const SUGGESTIONS = [
   "방산 비중을 5%로 줄이고 그만큼 VWRA에 넣어 줘",
   "지금 초안으로 이번 달에 뭘 사게 되는지 보여 줘",
@@ -232,7 +249,38 @@ function model() {
     };
   });
 
-  const allocated = new Set(P.allocations.map((a) => a.symbol));
+  // Holdings kept at a number of shares or an amount instead of a %.
+  const prices = (H && H.prices) || {};
+  const savedFixed = Object.fromEntries((S.app.saved.fixed || []).map((f) => [f.symbol, f]));
+  const fixedRows = (P.fixed || []).map((f) => {
+    const value = values[f.symbol] || 0;
+    const pending = pendingVals[f.symbol] || 0;
+    const price = prices[f.symbol];
+    const want = f.mode === "shares" ? (price ? f.value * price : null) : f.value;
+    const before = savedFixed[f.symbol];
+    return {
+      symbol: f.symbol,
+      mode: f.mode,
+      size: f.value,
+      label: f.label,
+      fixed: true,
+      key: `fixed:${f.symbol}`,
+      value,
+      pending,
+      now: share(value),
+      pendingNow: share(pending),
+      want,
+      // Shares above the count are kept, so they still take their room.
+      footprint: f.mode === "shares" ? Math.max(want || 0, value + pending) : want || 0,
+      target: want === null ? null : share(want),
+      changed: !before || before.mode !== f.mode || before.value !== f.value,
+      savedText: before ? fixedSize({ mode: before.mode, size: before.value }) : null,
+      slot: slots[f.symbol] ?? 0,
+      inst: instruments[f.symbol],
+    };
+  });
+
+  const allocated = new Set([...P.allocations.map((a) => a.symbol), ...fixedRows.map((f) => f.symbol)]);
   const exits = P.instruments
     .filter((i) => !allocated.has(i.symbol))
     .map((i) => ({ symbol: i.symbol, name: i.name, value: values[i.symbol] || 0, now: share(values[i.symbol] || 0), slot: slots[i.symbol] ?? 0 }));
@@ -250,8 +298,11 @@ function model() {
   const exitValue = exits.reduce((t, e) => t + e.value, 0);
   sleeves.exit = { value: exitValue, now: share(exitValue), target: 0 };
   sleeves.cash = { value: cash, now: share(cash), target: 0 };
+  const fixedValue = fixedRows.reduce((t, r) => t + r.value + r.pending, 0);
+  const fixedRoom = fixedRows.reduce((t, r) => t + r.footprint, 0);
+  sleeves.fixed = { value: fixedValue, now: share(fixedValue), target: share(fixedRoom) };
   const sum = rows.reduce((t, r) => t + r.target, 0);
-  return { total, cash, rows, exits, sleeves, sum, slots, hasHoldings: Boolean(H) && total > 0 };
+  return { total, cash, rows, fixedRows, exits, sleeves, sum, fixedShare: share(fixedRoom), slots, hasHoldings: Boolean(H) && total > 0 };
 }
 
 // Donut ---------------------------------------------------------------------------
@@ -336,6 +387,10 @@ function donutGroups(m) {
       }));
     if (segs.length) groups.push({ key: s, segs });
   }
+  const fixedSegs = m.fixedRows
+    .filter((r) => r.value + r.pending > 0)
+    .map((r) => ({ key: r.key, symbol: r.symbol, label: r.label, value: r.value + r.pending, pending: r.pending, slot: r.slot, group: "fixed", order: r.slot || 99 }));
+  if (fixedSegs.length) groups.push({ key: "fixed", segs: fixedSegs });
   const exitSegs = m.exits
     .filter((e) => e.value > 0)
     .map((e) => ({ key: `exit:${e.symbol}`, symbol: e.symbol, label: e.name, value: e.value, slot: e.slot, group: "exit", order: e.slot || 99 }));
@@ -357,6 +412,15 @@ function segInfo(m, key) {
   if (key.startsWith("exit:")) {
     const e = m.exits.find((x) => `exit:${x.symbol}` === key);
     return e ? { top: `${e.symbol} (정리 대상)`, main: pct(e.now), sub: usd(e.value) } : null;
+  }
+  if (key.startsWith("fixed:")) {
+    const f = m.fixedRows.find((x) => x.key === key);
+    if (!f) return null;
+    if (S.view === "fixed") {
+      const g = m.sleeves.fixed;
+      return { top: f.symbol, main: pct(g.value > 0 ? ((f.value + f.pending) / g.value) * 100 : 0), sub: `고정 안에서, 전체의 ${pct(f.now)}` };
+    }
+    return { top: `${f.symbol} (고정)`, main: pct(f.now), sub: `${fixedSize(f)} 고정  ${usd(f.value)}` };
   }
   const r = m.rows.find((x) => x.key === key);
   if (!r) return null;
@@ -609,7 +673,8 @@ function renderLegend(m) {
   const gTotal = g.segs.reduce((t, s) => t + s.value, 0);
   for (const s of [...g.segs].sort((a, b) => b.value - a.value)) {
     const row = m.rows.find((r) => r.key === s.key);
-    const target = row ? `, 목표 ${plain(row.target)}%` : "";
+    const fixedRow = m.fixedRows.find((r) => r.key === s.key);
+    const target = row ? `, 목표 ${plain(row.target)}%` : fixedRow ? `, ${fixedSize(fixedRow)} 고정` : "";
     const item = el(
       "li",
       { class: "legend-item clickable", tabindex: "0", role: "button", dataset: { key: s.key }, "aria-label": `${s.symbol}, 목록에서 찾기` },
@@ -1091,6 +1156,7 @@ function renderWeights() {
   );
   const scale = bulletScale(m);
   for (const sleeve of SLEEVES) root.append(renderGroup(sleeve, m, scale));
+  root.append(renderFixedGroup(m, scale));
   if (m.exits.length) root.append(renderExits(m));
   updateDerived(m);
 }
@@ -1098,7 +1164,40 @@ function renderWeights() {
 function bulletScale(m) {
   let max = 10;
   for (const r of m.rows) max = Math.max(max, r.now + r.pendingNow, r.target, r.saved || 0);
+  for (const r of m.fixedRows) max = Math.max(max, r.now + r.pendingNow, r.target || 0);
   return max * 1.15;
+}
+
+function renderFixedGroup(m, scale) {
+  const group = el("div", { class: `group${S.view === "fixed" ? " focus" : ""}`, dataset: { sleeve: "fixed" } });
+  group.append(
+    el(
+      "div",
+      { class: "group-head" },
+      el("h3", { text: SLEEVE_LABEL.fixed }),
+      el("span", { class: "group-figures", "data-role": "group-figures" }),
+      el("p", { class: "group-note", text: SLEEVE_NOTE.fixed }),
+    ),
+  );
+  const list = el("ul", { class: "rows" });
+  for (const r of m.fixedRows) list.append(renderRow(r, scale));
+  group.append(list);
+  if (S.adding === "fixed") group.append(renderFixedAddForm());
+  else
+    group.append(
+      el("button", {
+        type: "button",
+        class: "btn ghost small add",
+        text: "고정 종목 추가",
+        onclick: () => {
+          S.adding = "fixed";
+          renderWeights();
+          const first = $('.add-form[data-sleeve="fixed"] input');
+          if (first) first.focus();
+        },
+      }),
+    );
+  return group;
 }
 
 function renderGroup(sleeve, m, scale) {
@@ -1135,29 +1234,47 @@ function renderGroup(sleeve, m, scale) {
 }
 
 function renderRow(r, scale) {
-  const id = `detail-${r.sleeve}-${r.symbol}`.replace(/[^a-zA-Z0-9-]/g, "_");
+  const id = `detail-${r.key}`.replace(/[^a-zA-Z0-9-]/g, "_");
   const open = S.expanded.has(r.key);
   const needsNotes = r.sleeve === "satellite" && (!r.thesis || !r.invalidation);
-  const row = el("li", { class: "row", dataset: { key: r.key } });
-  const input = el("input", {
-    type: "number",
-    inputmode: "decimal",
-    min: "0",
-    max: "100",
-    step: "0.5",
-    value: plain(r.target),
-    "aria-label": `${r.symbol} ${SLEEVE_LABEL[r.sleeve]} 목표 비중`,
-    // Read-only until the row's pencil button opens it for editing.
-    readonly: !open,
-    oninput: (e) => {
-      const v = parseFloat(e.target.value);
-      if (Number.isFinite(v) && v >= 0 && v <= 100) setAllocation(r.key, { target: Math.round(v * 100) / 100 });
-    },
-    onchange: (e) => {
-      const a = findAllocation(r.key);
-      if (a) e.target.value = plain(a.target);
-    },
-  });
+  const row = el("li", { class: `row${r.fixed ? " fixed-row" : ""}`, dataset: { key: r.key } });
+  // Read-only until the row's pencil button opens it for editing.
+  const input = r.fixed
+    ? el("input", {
+        type: "number",
+        inputmode: "decimal",
+        min: "0",
+        step: r.mode === "shares" ? "1" : "100",
+        value: plain(r.size),
+        "aria-label": `${r.symbol} 고정 ${r.mode === "shares" ? "주 수" : "금액"}`,
+        readonly: !open,
+        oninput: (e) => {
+          const v = parseFloat(e.target.value);
+          if (Number.isFinite(v) && v > 0) setFixed(r.key, { value: Math.round(v * 10000) / 10000 });
+        },
+        onchange: (e) => {
+          const f = findFixed(r.key);
+          if (f) e.target.value = plain(f.value);
+        },
+      })
+    : el("input", {
+        type: "number",
+        inputmode: "decimal",
+        min: "0",
+        max: "100",
+        step: "0.5",
+        value: plain(r.target),
+        "aria-label": `${r.symbol} ${SLEEVE_LABEL[r.sleeve]} 목표 비중`,
+        readonly: !open,
+        oninput: (e) => {
+          const v = parseFloat(e.target.value);
+          if (Number.isFinite(v) && v >= 0 && v <= 100) setAllocation(r.key, { target: Math.round(v * 100) / 100 });
+        },
+        onchange: (e) => {
+          const a = findAllocation(r.key);
+          if (a) e.target.value = plain(a.target);
+        },
+      });
   row.append(
     el("span", { class: `sw slot-${r.slot}`, "aria-hidden": "true" }),
     el(
@@ -1177,7 +1294,7 @@ function renderRow(r, scale) {
       el("span", { class: "tick draft", "data-role": "tick-draft" }),
     ),
     el("span", { class: "now" }, el("span", { "data-role": "now" }), el("small", { class: "pending-now", "data-role": "pending-now", hidden: true })),
-    el("label", { class: "target" }, input, el("span", { class: "unit", text: "%" })),
+    el("label", { class: "target" }, input, el("span", { class: "unit", text: r.fixed ? FIXED_UNIT[r.mode] : "%" })),
     el("span", { class: "diff", "data-role": "diff" }),
     el(
       "button",
@@ -1208,9 +1325,86 @@ function renderRow(r, scale) {
       icon(open ? "check" : "pencil"),
     ),
   );
-  row.append(renderDetail(r, id, open));
+  row.append(r.fixed ? renderFixedDetail(r, id, open) : renderDetail(r, id, open));
   void scale;
   return row;
+}
+
+function renderFixedDetail(r, id, open) {
+  const box = el("div", { class: "detail", id, hidden: !open });
+  const mode = el(
+    "select",
+    {
+      onchange: (e) => {
+        // Keep the same size at today's price: 3 shares at $650 become $1,950 and back.
+        const mode = e.target.value;
+        const price = S.holdings && S.holdings.prices ? S.holdings.prices[r.symbol] : null;
+        let value = r.size;
+        if (price) value = mode === "amount" ? Math.round(r.size * price) : Math.max(1, Math.round(r.size / price));
+        setFixed(r.key, { mode, value });
+        renderWeights();
+      },
+    },
+    el("option", { value: "shares", text: "주 수로 고정", selected: r.mode === "shares" }),
+    el("option", { value: "amount", text: "금액으로 고정 (USD)", selected: r.mode === "amount" }),
+  );
+  box.append(
+    el(
+      "div",
+      { class: "field-row" },
+      field("고정 방식", mode),
+      field("설명", el("input", { type: "text", maxlength: "60", value: r.label || "", oninput: (e) => setFixed(r.key, { label: e.target.value }) })),
+    ),
+    el("p", {
+      class: "detail-note",
+      text:
+        r.mode === "shares"
+          ? "이 주 수까지 사기만 하고, 앱이 팔지는 않아요. 더 가지고 있으면 그대로 둬요."
+          : "이 금액까지 사고, 리밸런싱 때 넘친 만큼 팔아요. 가격이 오르내려도 금액을 맞춰요.",
+    }),
+    instrumentFields(r),
+    detailActions(r, "고정에서 빼기", () => removeFixed(r.key)),
+  );
+  const c = S.contracts[r.symbol];
+  if (c) box.append(renderCandidates(r.symbol, c));
+  return box;
+}
+
+function instrumentFields(r) {
+  const inst = r.inst || { name: "", exchange: "", conid: null };
+  return el(
+    "div",
+    { class: "field-row" },
+    field("상품 이름", el("input", { type: "text", maxlength: "120", value: inst.name || "", oninput: (e) => setInstrument(r.symbol, { name: e.target.value }) })),
+    field("거래소", el("input", { type: "text", maxlength: "20", value: inst.exchange || "", oninput: (e) => setInstrument(r.symbol, { exchange: e.target.value }) })),
+    field(
+      "IBKR conid",
+      el("input", {
+        type: "number",
+        inputmode: "numeric",
+        min: "1",
+        value: inst.conid || "",
+        "data-role": "conid",
+        oninput: (e) => {
+          const v = e.target.value.trim();
+          if (!v) setInstrument(r.symbol, { conid: null });
+          else if (/^\d+$/.test(v)) setInstrument(r.symbol, { conid: Number(v) });
+        },
+      }),
+    ),
+  );
+}
+
+function detailActions(r, removeText, onRemove) {
+  const inst = r.inst || { exchange: "" };
+  const actions = el("div", { class: "detail-actions" });
+  if (S.app.broker.kind === "ibkr") {
+    actions.append(el("button", { type: "button", class: "btn small", text: "IBKR에서 conid 찾기", onclick: () => findContracts(r.symbol, inst.exchange || "LSE") }));
+  } else {
+    actions.append(el("span", { class: "detail-note", text: "conid는 IBKR로 실행했을 때 'IBKR에서 찾기'로 채울 수 있어요." }));
+  }
+  actions.append(el("button", { type: "button", class: "btn small", text: removeText, onclick: onRemove }));
+  return actions;
 }
 
 function renderDetail(r, id, open) {
@@ -1234,46 +1428,9 @@ function renderDetail(r, id, open) {
   } else {
     box.append(el("p", { class: "detail-note", text: "코어는 예측 없이 유지하는 자리라 이유와 조건이 없어도 돼요." }));
   }
-  const inst = r.inst || { name: "", exchange: "", conid: null };
-  box.append(
-    el(
-      "div",
-      { class: "field-row" },
-      field("상품 이름", el("input", { type: "text", maxlength: "120", value: inst.name || "", oninput: (e) => setInstrument(r.symbol, { name: e.target.value }) })),
-      field("거래소", el("input", { type: "text", maxlength: "20", value: inst.exchange || "", oninput: (e) => setInstrument(r.symbol, { exchange: e.target.value }) })),
-      field(
-        "IBKR conid",
-        el("input", {
-          type: "number",
-          inputmode: "numeric",
-          min: "1",
-          value: inst.conid || "",
-          "data-role": "conid",
-          oninput: (e) => {
-            const v = e.target.value.trim();
-            if (!v) setInstrument(r.symbol, { conid: null });
-            else if (/^\d+$/.test(v)) setInstrument(r.symbol, { conid: Number(v) });
-          },
-        }),
-      ),
-    ),
-  );
+  box.append(instrumentFields(r));
   if (r.shared) box.append(el("p", { class: "detail-note", text: `${r.symbol}: 코어와 위성 두 칸에 있어요. 상품 정보는 두 칸이 같이 써요.` }));
-  const actions = el("div", { class: "detail-actions" });
-  if (S.app.broker.kind === "ibkr") {
-    actions.append(el("button", { type: "button", class: "btn small", text: "IBKR에서 conid 찾기", onclick: () => findContracts(r.symbol, inst.exchange || "LSE") }));
-  } else {
-    actions.append(el("span", { class: "detail-note", text: "conid는 IBKR로 실행했을 때 'IBKR에서 찾기'로 채울 수 있어요." }));
-  }
-  actions.append(
-    el("button", {
-      type: "button",
-      class: "btn small",
-      text: `${SLEEVE_LABEL[r.sleeve]}에서 빼기`,
-      onclick: () => removeAllocation(r.key),
-    }),
-  );
-  box.append(actions);
+  box.append(detailActions(r, `${SLEEVE_LABEL[r.sleeve]}에서 빼기`, () => removeAllocation(r.key)));
   const c = S.contracts[r.symbol];
   if (c) box.append(renderCandidates(r.symbol, c));
   return box;
@@ -1429,18 +1586,75 @@ function renderAddForm(sleeve) {
   return form;
 }
 
+function renderFixedAddForm() {
+  const err = el("p", { class: "form-error", hidden: true });
+  const sym = el("input", { type: "text", name: "symbol", maxlength: "12", autocomplete: "off", required: true, placeholder: "예: CSPX" });
+  const name = el("input", { type: "text", name: "name", maxlength: "120", placeholder: "예: iShares Core S&P 500 UCITS ETF" });
+  const exch = el("input", { type: "text", name: "exchange", maxlength: "20", value: "LSE" });
+  const mode = el("select", { name: "mode" }, el("option", { value: "shares", text: "주 수" }), el("option", { value: "amount", text: "금액 (USD)" }));
+  const size = el("input", { type: "number", name: "value", inputmode: "decimal", min: "0", step: "any", required: true });
+  const label = el("input", { type: "text", name: "label", maxlength: "60" });
+  sym.addEventListener("blur", () => {
+    const s = sym.value.trim().toUpperCase();
+    sym.value = s;
+    const known = S.draft.portfolio.instruments.find((i) => i.symbol === s);
+    if (known) {
+      if (!name.value) name.value = known.name;
+      exch.value = known.exchange;
+    }
+  });
+  return el(
+    "form",
+    {
+      class: "add-form",
+      dataset: { sleeve: "fixed" },
+      onsubmit: (e) => {
+        e.preventDefault();
+        const problem = addFixed({ symbol: sym.value, name: name.value, exchange: exch.value, mode: mode.value, value: size.value, label: label.value });
+        if (problem) {
+          err.hidden = false;
+          err.replaceChildren(icon("x", "critical"), problem);
+        }
+      },
+    },
+    el("h4", { text: "고정 종목 추가" }),
+    el("div", { class: "field-row" }, field("티커", sym), field("거래소", exch), field("고정 방식", mode), field("주 수 또는 금액", size)),
+    field("상품 이름", name),
+    field("설명", label),
+    el("p", { class: "detail-note", text: "주 수는 그만큼까지 사기만 하고 팔지 않아요. 금액은 그만큼까지 사고, 리밸런싱 때 넘친 만큼 팔아요." }),
+    err,
+    el(
+      "div",
+      { class: "form-actions" },
+      el("button", { type: "button", class: "btn", text: "취소", onclick: () => ((S.adding = null), renderWeights()) }),
+      el("button", { type: "submit", class: "btn primary", text: "초안에 추가" }),
+    ),
+  );
+}
+
 function updateDerived(m = model()) {
   const scale = bulletScale(m);
   // Sum and problems
   const sum = $("#sum");
   sum.replaceChildren();
-  const ok = Math.abs(m.sum - 100) <= 0.01;
-  sum.classList.toggle("off", !ok);
-  if (ok) sum.append(icon("check", "good"), "합계 100%");
-  else {
-    const gap = m.sum - 100;
-    sum.append(icon("warn", "warning"), `합계 ${plain(m.sum)}% (${plain(Math.abs(+gap.toFixed(2)))}%p ${gap > 0 ? "넘쳐요" : "모자라요"})`);
+  sum.title = "";
+  let ok;
+  if (m.fixedRows.length) {
+    // % targets are of the whole account; the fixed holdings take the rest.
+    ok = m.sum <= 100.01 && (!m.hasHoldings || Math.abs(m.sum + m.fixedShare - 100) <= 0.5);
+    const fixedText = m.hasHoldings ? `고정 지금 ${pct(m.fixedShare)}` : "고정";
+    sum.append(icon(ok ? "check" : "warn", ok ? "good" : "warning"), `합계 ${plain(m.sum)}% + ${fixedText}`);
+    if (!ok && m.sum <= 100.01)
+      sum.title = `고정 종목이 지금 ${pct(m.fixedShare)}라서 % 합계는 ${pct(100 - m.fixedShare)}가 맞아요. 이대로면 주문 계획이 % 목표를 비율대로 맞춰 계산해요.`;
+  } else {
+    ok = Math.abs(m.sum - 100) <= 0.01;
+    if (ok) sum.append(icon("check", "good"), "합계 100%");
+    else {
+      const gap = m.sum - 100;
+      sum.append(icon("warn", "warning"), `합계 ${plain(m.sum)}% (${plain(Math.abs(+gap.toFixed(2)))}%p ${gap > 0 ? "넘쳐요" : "모자라요"})`);
+    }
   }
+  sum.classList.toggle("off", !ok);
   const problems = $("#problems");
   problems.replaceChildren();
   const list = (S.draft.problems || []).filter((p) => !(ok === false && p.startsWith("목표 비중 합계")));
@@ -1453,12 +1667,13 @@ function updateDerived(m = model()) {
     const fig = node.querySelector('[data-role="group-figures"]');
     if (!fig || !(g in m.sleeves)) continue;
     const s = m.sleeves[g];
-    fig.textContent = m.hasHoldings ? `목표 ${plain(s.target)}%, 지금 ${pct(s.now)}` : `목표 ${plain(s.target)}%`;
+    if (g === "fixed") fig.textContent = m.hasHoldings && m.fixedRows.length ? `목표 약 ${pct(s.target)}, 지금 ${pct(s.now)}` : "";
+    else fig.textContent = m.hasHoldings ? `목표 ${plain(s.target)}%, 지금 ${pct(s.now)}` : `목표 ${plain(s.target)}%`;
   }
 
   // Rows
   const drift = S.app.rules.drift_threshold_pp;
-  for (const r of m.rows) {
+  for (const r of [...m.rows, ...m.fixedRows]) {
     const row = document.querySelector(`.row[data-key="${CSS.escape(r.key)}"]`);
     if (!row) continue;
     const bar = row.querySelector('[data-role="bar"]');
@@ -1478,14 +1693,26 @@ function updateDerived(m = model()) {
     pendingNow.hidden = !pendingOn;
     pendingNow.textContent = pendingOn ? `대기 +${pct(r.pendingNow)}` : "";
     pendingNow.title = pendingOn ? `체결 대기 ${usd(r.pending)}. 차이는 이 주문이 체결된다고 보고 계산해요.` : "";
-    const changed = r.saved === null || Math.abs(r.saved - r.target) > 1e-9;
-    tickSaved.hidden = r.saved === null;
-    if (r.saved !== null) tickSaved.style.left = `${(r.saved / scale) * 100}%`;
-    tickDraft.hidden = !changed;
-    tickDraft.style.left = `${(r.target / scale) * 100}%`;
+    if (r.fixed) {
+      // The bar's mark is where the fixed size sits today (it moves with the price).
+      tickSaved.hidden = true;
+      tickDraft.className = "tick";
+      tickDraft.hidden = !m.hasHoldings || r.target === null;
+      if (r.target !== null) tickDraft.style.left = `${Math.min(100, (r.target / scale) * 100)}%`;
+    } else {
+      const moved = r.saved === null || Math.abs(r.saved - r.target) > 1e-9;
+      tickSaved.hidden = r.saved === null;
+      if (r.saved !== null) tickSaved.style.left = `${(r.saved / scale) * 100}%`;
+      tickDraft.hidden = !moved;
+      tickDraft.style.left = `${(r.target / scale) * 100}%`;
+    }
+    const changed = r.fixed ? r.changed : r.saved === null || Math.abs(r.saved - r.target) > 1e-9;
     row.querySelector('[data-role="now"]').textContent = m.hasHoldings ? pct(r.now) : "-";
     const diffNode = row.querySelector('[data-role="diff"]');
-    if (m.hasHoldings) {
+    if (r.fixed && (!m.hasHoldings || r.target === null)) {
+      diffNode.textContent = "-";
+      diffNode.classList.remove("big");
+    } else if (m.hasHoldings) {
       const d = r.now + r.pendingNow - r.target;
       diffNode.textContent = `${signed(d)}%p`;
       diffNode.classList.toggle("big", Math.abs(d) >= drift);
@@ -1496,7 +1723,8 @@ function updateDerived(m = model()) {
     const input = row.querySelector(".target input");
     if (input) {
       input.classList.toggle("changed", changed);
-      input.title = changed ? (r.saved === null ? "새로 추가한 종목이에요" : `저장된 목표 ${plain(r.saved)}%`) : "";
+      if (r.fixed) input.title = changed ? (r.savedText ? `저장된 값 ${r.savedText}` : "새로 추가한 종목이에요") : "";
+      else input.title = changed ? (r.saved === null ? "새로 추가한 종목이에요" : `저장된 목표 ${plain(r.saved)}%`) : "";
     }
     const label = row.querySelector('[data-role="label"]');
     if (label && document.activeElement?.closest(".detail") === null) label.textContent = r.label || "";
@@ -1531,6 +1759,59 @@ function setAllocation(key, patch) {
   updateDerived();
 }
 
+function findFixed(key) {
+  const symbol = key.slice("fixed:".length);
+  return (S.draft.portfolio.fixed || []).find((f) => f.symbol === symbol);
+}
+
+function setFixed(key, patch) {
+  const f = findFixed(key);
+  if (!f) return;
+  Object.assign(f, patch);
+  if ("label" in patch) {
+    const label = document.querySelector(`.row[data-key="${CSS.escape(key)}"] [data-role="label"]`);
+    if (label) label.textContent = patch.label;
+  }
+  queueSync();
+  updateDerived();
+}
+
+function removeFixed(key) {
+  const symbol = key.slice("fixed:".length);
+  const P = S.draft.portfolio;
+  P.fixed = (P.fixed || []).filter((f) => f.symbol !== symbol);
+  const still = P.allocations.some((a) => a.symbol === symbol);
+  const held = S.holdings ? S.holdings.positions.some((p) => p.symbol === symbol && p.quantity > 0) : true;
+  if (!still && !held) P.instruments = P.instruments.filter((i) => i.symbol !== symbol);
+  S.expanded.delete(key);
+  queueSync();
+  renderWeights();
+  toast(still || !held ? `${symbol}: 고정에서 뺐어요.` : `${symbol}: 고정에서 뺐어요. 보유 중이라 정리 대상으로 남겨 뒀어요.`);
+}
+
+function addFixed(f) {
+  const symbol = f.symbol.trim().toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9.\-]{0,11}$/.test(symbol)) return "티커는 영문 대문자와 숫자로 12자 이내여야 해요.";
+  const value = parseFloat(f.value);
+  if (!Number.isFinite(value) || value <= 0) return f.mode === "shares" ? "주 수는 0보다 커야 해요." : "금액은 0보다 커야 해요.";
+  const P = S.draft.portfolio;
+  P.fixed = P.fixed || [];
+  if (P.fixed.some((x) => x.symbol === symbol)) return `${symbol}: 이미 고정 종목에 있어요. 목록에서 바꾸세요.`;
+  if (P.allocations.some((a) => a.symbol === symbol)) return `${symbol}: % 목표가 있는 종목이에요. 고정으로 바꾸려면 먼저 % 목표에서 빼세요.`;
+  const known = P.instruments.find((i) => i.symbol === symbol);
+  if (!known) {
+    if (!f.name.trim()) return "처음 넣는 종목이라 상품 이름이 필요해요.";
+    P.instruments.push({ symbol, name: f.name.trim(), exchange: (f.exchange || "LSE").trim().toUpperCase(), currency: S.app.base_currency, conid: null });
+  }
+  const entry = { symbol, mode: f.mode, value: Math.round(value * 10000) / 10000, label: f.label.trim() };
+  P.fixed.push(entry);
+  S.adding = null;
+  queueSync();
+  renderWeights();
+  toast(`${symbol}: ${fixedSize({ mode: entry.mode, size: entry.value })}로 고정했어요.`);
+  return "";
+}
+
 function setInstrument(symbol, patch) {
   const inst = S.draft.portfolio.instruments.find((i) => i.symbol === symbol);
   if (!inst) return;
@@ -1543,7 +1824,7 @@ function removeAllocation(key) {
   const [sleeve, symbol] = key.split(":");
   const P = S.draft.portfolio;
   P.allocations = P.allocations.filter((a) => !(a.sleeve === sleeve && a.symbol === symbol));
-  const still = P.allocations.some((a) => a.symbol === symbol);
+  const still = P.allocations.some((a) => a.symbol === symbol) || (P.fixed || []).some((f) => f.symbol === symbol);
   const held = S.holdings ? S.holdings.positions.some((p) => p.symbol === symbol && p.quantity > 0) : true;
   if (!still && !held) P.instruments = P.instruments.filter((i) => i.symbol !== symbol);
   S.expanded.delete(key);
@@ -1551,7 +1832,7 @@ function removeAllocation(key) {
   renderWeights();
   toast(
     still || !held
-      ? `${symbol}: ${SLEEVE_LABEL[sleeve]}에서 뺐어요. 합계를 100%로 맞춰 주세요.`
+      ? `${symbol}: ${SLEEVE_LABEL[sleeve]}에서 뺐어요. ${sumHint()}`
       : `${symbol}: 목표에서 뺐어요. 보유 중이라 정리 대상으로 남겨 뒀어요.`,
   );
 }
@@ -1582,6 +1863,7 @@ function addAllocation(sleeve, f) {
   if (!Number.isFinite(target) || target <= 0 || target > 100) return "목표 비중은 0보다 크고 100 이하인 숫자여야 해요.";
   const P = S.draft.portfolio;
   if (P.allocations.some((a) => a.sleeve === sleeve && a.symbol === symbol)) return `${symbol}: 이미 ${SLEEVE_LABEL[sleeve]}에 있어요. 목록에서 비중을 바꾸세요.`;
+  if ((P.fixed || []).some((x) => x.symbol === symbol)) return `${symbol}: 고정 종목이에요. % 목표로 바꾸려면 먼저 고정에서 빼세요.`;
   const known = P.instruments.find((i) => i.symbol === symbol);
   if (!known) {
     if (!f.name.trim()) return "처음 넣는 종목이라 상품 이름이 필요해요.";
@@ -1599,7 +1881,7 @@ function addAllocation(sleeve, f) {
   S.adding = null;
   queueSync();
   renderWeights();
-  toast(`${symbol}: ${SLEEVE_LABEL[sleeve]}에 ${plain(target)}%로 넣었어요. 합계를 100%로 맞춰 주세요.`);
+  toast(`${symbol}: ${SLEEVE_LABEL[sleeve]}에 ${plain(target)}%로 넣었어요. ${sumHint()}`);
   return "";
 }
 
@@ -1659,11 +1941,12 @@ function renderBar() {
   const problems = S.draft.problems || [];
   const changes = S.draft.changes || [];
   const m = model();
-  const sumOk = Math.abs(m.sum - 100) <= 0.01;
+  const sumText = sumProblem(m);
+  const sumOk = !sumText;
   if (S.chatBusy) {
     status.append(el("span", { class: "pencil", text: "초안" }), el("span", { class: "summary", text: "채팅이 초안을 고치는 중이에요." }));
   } else if (!sumOk || problems.length) {
-    const text = !sumOk ? `합계가 ${plain(m.sum)}%예요. 100%로 맞춰야 저장하고 주문할 수 있어요.` : problems[0];
+    const text = sumText || problems[0];
     status.append(icon("warn", "warning"), el("span", { class: "summary", text }));
   } else if (S.draft.dirty) {
     const summary = changes.length ? `저장 안 한 변경 ${changes.length}개: ${changes.map((c) => c.text).join(", ")}` : "저장 안 한 변경이 있어요.";
@@ -1715,7 +1998,7 @@ function closeDialog() {
 async function openPlan(force = false) {
   await settleDraft();
   const m = model();
-  if (Math.abs(m.sum - 100) > 0.01 || (S.draft.problems || []).length) {
+  if (sumProblem(m) || (S.draft.problems || []).length) {
     toast("초안에 고칠 점이 있어요. 목표 비중 위의 안내를 확인하세요.");
     return;
   }
@@ -1902,7 +2185,7 @@ function renderPlan() {
       el(
         "tr",
         {},
-        el("td", { text: w.exit ? `${w.symbol} (정리 대상)` : w.symbol }),
+        el("td", { text: w.exit ? `${w.symbol} (정리 대상)` : w.fixed ? `${w.symbol} (고정)` : w.symbol }),
         el("td", { class: "r", text: pct(w.target) }),
         el("td", { class: "r", text: pct(w.now) }),
         el("td", { class: "r", text: pct(w.after) }),

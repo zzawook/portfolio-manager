@@ -32,6 +32,8 @@ def safety_problems(cfg: Config, plan: Plan, snap: AccountSnapshot) -> list[str]
             problems.append(f"{o.symbol}: 주문 금액({o.notional:,.2f})이 1회 한도({cfg.rules.max_order_value:,.0f})를 넘어요.")
         if o.side == SELL and o.quantity > snap.positions.get(o.symbol, 0):
             problems.append(f"{o.symbol}: 보유 수량보다 많이 팔려고 해요.")
+        if o.side == SELL and any(f.symbol == o.symbol and f.shares is not None for f in cfg.fixed):
+            problems.append(f"{o.symbol}: 주 수로 고정한 종목이라 팔지 않아요.")
     buy_cost = sum(o.notional + o.fee for o in plan.buys)
     sell_net = sum(o.notional - o.fee for o in plan.sells)
     if buy_cost > spendable_cash(cfg, snap) + sell_net + 0.01:

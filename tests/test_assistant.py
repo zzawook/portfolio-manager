@@ -40,7 +40,15 @@ def app(tmp_path, provider=None):
 
 def test_tools_never_include_an_order_tool():
     names = {t["name"] for t in TOOLS}
-    assert names == {"get_portfolio", "set_allocation", "remove_allocation", "preview_orders", "find_contracts"}
+    assert names == {
+        "get_portfolio",
+        "set_allocation",
+        "remove_allocation",
+        "set_fixed",
+        "remove_fixed",
+        "preview_orders",
+        "find_contracts",
+    }
 
 
 def test_chat_edits_the_draft_and_reports_changes(tmp_path):

@@ -90,6 +90,48 @@ TOOLS: list[dict] = [
         },
     },
     {
+        "name": "set_fixed",
+        "description": (
+            "초안에 고정 종목을 넣거나 바꿔요. 고정 종목은 % 목표 대신 주 수(shares)나 금액(amount, 달러)으로 유지해요. "
+            "shares는 그 주 수까지 사기만 하고 팔지 않아요. amount는 그 금액까지 사고, 리밸런싱 때 넘친 만큼 팔아요. "
+            "% 목표가 있는 종목은 고정으로 넣을 수 없어요 (먼저 remove_allocation). 저장도 주문도 하지 않아요. "
+            "처음 보는 종목이면 instrument를 꼭 넣으세요. 적지 않은 항목은 그대로 둬요."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string", "description": "티커"},
+                "mode": {"type": "string", "enum": ["shares", "amount"], "description": "shares(주 수) 또는 amount(금액)"},
+                "value": {"type": "number", "description": "주 수 또는 달러 금액. 0보다 커야 해요."},
+                "label": {"type": "string", "description": "짧은 설명"},
+                "instrument": {
+                    "type": "object",
+                    "description": "새 종목이거나 종목 정보를 고칠 때만 넣어요.",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "exchange": {"type": "string"},
+                        "currency": {"type": "string"},
+                        "conid": {"type": "integer"},
+                    },
+                    "required": ["name", "exchange", "currency"],
+                    "additionalProperties": False,
+                },
+            },
+            "required": ["symbol"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remove_fixed",
+        "description": "초안에서 고정 종목을 빼요. 보유 중이면 '정리 대상'으로 남아서 리밸런싱 때 팔려요. 저장도 주문도 하지 않아요.",
+        "parameters": {
+            "type": "object",
+            "properties": {"symbol": {"type": "string"}},
+            "required": ["symbol"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "preview_orders",
         "description": (
             "지금 초안과 현재 잔고로 이번 달 주문 계획과 예상 수수료를 계산해서 보여 줘요. 계산만 하고 주문은 보내지 않아요. "
@@ -131,6 +173,7 @@ SYSTEM_PROMPT = """\
 - 코어(core)는 예측 없이 오래 유지하는 자리예요. 시장 전망 때문에 코어를 바꾸자는 요청이면, 바꾸기 전에 코어 원칙과 어긋난다는 점을 한 줄로 짚고 위성으로 같은 효과를 내는 방법도 함께 제안하세요. 그래도 원하면 바꿔 주세요.
 - 위성(satellite)은 매크로 판단을 담는 자리예요. 위성 종목마다 thesis(담는 이유)와 invalidation(틀렸다고 볼 조건)이 꼭 있어야 하고, 한 아이디어는 최대 {max_idea}%예요. 사용자가 이유나 조건을 말하지 않았으면 문구를 제안해서 넣고, 본인 판단으로 고쳐 쓰라고 알려 주세요.
 - 목표 비중 합계는 정확히 100%여야 해요. 한 종목을 바꾸면 어디서 덜거나 채울지도 함께 바꿔서 합계를 맞추세요. 사용자가 말하지 않았으면 가장 자연스러운 곳을 골라 맞추고, 그렇게 했다고 알려 주세요.
+- 고정 종목(fixed)이 있으면 예외예요. 고정 종목은 % 대신 주 수나 금액으로 유지하고, % 목표는 전체 계좌 대비 비중이라 합계가 '100% - 고정 종목의 지금 비중' 정도가 맞아요. 100%를 넘으면 안 돼요. 차이가 있으면 주문 계획이 % 목표를 비율대로 맞춰 계산해요.
 - 한 종목이 두 칸에 동시에 있을 수 있어요. 예를 들어 IGLN은 코어와 위성에 나뉘어 있을 수 있어요.
 - 통화는 {currency}만 써요. 지금까지는 미국 배당 원천징수(15%)와 미국 상속세 때문에 런던거래소(LSE)에 상장된 아일랜드 UCITS ETF의 달러 라인을 써 왔어요. 새 종목도 같은 기준을 따르는 게 좋아요.
 - 새 종목은 instrument(이름, 거래소, 통화)를 함께 넣어야 해요. 티커나 상품이 실제로 있는지 확실하지 않으면 지어내지 말고 사용자에게 확인하세요. IBKR에 연결돼 있으면 find_contracts로 확인할 수 있어요.
@@ -173,6 +216,10 @@ class AssistantHost(Protocol):
     def set_allocation(self, **kwargs: Any) -> str: ...
 
     def remove_allocation(self, sleeve: str, symbol: str) -> str: ...
+
+    def set_fixed(self, **kwargs: Any) -> str: ...
+
+    def remove_fixed(self, symbol: str) -> str: ...
 
     def preview_orders(self, force_rebalance: bool) -> dict: ...
 
@@ -279,6 +326,13 @@ class Assistant:
                 return _dumps({"ok": True, "change": change, "draft": self.host.draft_overview()}), False, change
             if name == "remove_allocation":
                 change = self.host.remove_allocation(str(args.get("sleeve", "")), str(args.get("symbol", "")))
+                return _dumps({"ok": True, "change": change, "draft": self.host.draft_overview()}), False, change
+            if name == "set_fixed":
+                allowed = ("symbol", "mode", "value", "label", "instrument")
+                change = self.host.set_fixed(**{k: v for k, v in args.items() if k in allowed})
+                return _dumps({"ok": True, "change": change, "draft": self.host.draft_overview()}), False, change
+            if name == "remove_fixed":
+                change = self.host.remove_fixed(str(args.get("symbol", "")))
                 return _dumps({"ok": True, "change": change, "draft": self.host.draft_overview()}), False, change
             if name == "preview_orders":
                 return _dumps(self.host.preview_orders(bool(args.get("force_rebalance")))), False, None

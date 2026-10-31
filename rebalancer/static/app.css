@@ -15,6 +15,7 @@
   --track: #e8eae6;
   --cash: #c5c8cd;
   --exit-ring: #b8bcc3;
+  --fixed-ring: #5a6372;
   --other: #a7abb2;
   --good: #0ca30c;
   --good-text: #006300;
@@ -61,6 +62,7 @@
     --track: #2a2d33;
     --cash: #4b5059;
     --exit-ring: #5b616b;
+    --fixed-ring: #b3bac5;
     --other: #6c727c;
     --backdrop: rgba(0, 0, 0, 0.6);
     --s1: #3987e5;
@@ -90,6 +92,7 @@
   --track: #2a2d33;
   --cash: #4b5059;
   --exit-ring: #5b616b;
+  --fixed-ring: #b3bac5;
   --other: #6c727c;
   --backdrop: rgba(0, 0, 0, 0.6);
   --s1: #3987e5;
@@ -440,6 +443,7 @@ select {
 .ring-core { fill: var(--ink); background: var(--ink); }
 .ring-satellite { fill: var(--graphite); background: var(--graphite); }
 .ring-exit { fill: var(--exit-ring); background: var(--exit-ring); }
+.ring-fixed { fill: var(--fixed-ring); background: var(--fixed-ring); }
 
 .center-main {
   fill: var(--ink);

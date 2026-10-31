@@ -477,3 +477,39 @@ def test_holdings_show_gains_against_the_average_cost(project, tmp_path):
     assert round(by["IGLN"]["pnl_pct"], 2) == round(-10 / 170 * 100, 2)
     r = h["returns"]
     assert r["cost"] == 530.0 and round(r["pnl"], 2) == 10.0
+
+
+def test_a_fixed_holding_goes_through_the_draft_and_the_plan(project):
+    _, client = client_for(project, example="month01.yaml", today=date(2027, 2, 5))
+    draft = client.get("/api/state").json()["draft"]
+    portfolio = draft["portfolio"]
+    portfolio["allocations"] = [a for a in portfolio["allocations"] if a["symbol"] != "ZAPP"]
+    portfolio["fixed"] = [{"symbol": "ZAPP", "mode": "amount", "value": 150, "label": "전력"}]
+    view = client.put("/api/draft", json={"version": draft["version"], "portfolio": portfolio}).json()
+    assert view["problems"] == [] and any(c["text"] == "ZAPP 고정 $150 추가" for c in view["changes"])
+
+    plan = client.post("/api/plan", json={}).json()
+    zapp = next(w for w in plan["weights"] if w["symbol"] == "ZAPP")
+    assert zapp["fixed"] and not zapp["exit"] and zapp["target"] == pytest.approx(150 / (3000 - 20) * 100, rel=1e-3)
+    assert any(s["sleeve"] == "fixed" for s in plan["sleeves"])
+
+    client.post("/api/draft/save")
+    saved = client.get("/api/state").json()["saved"]
+    assert saved["fixed"] == [{"symbol": "ZAPP", "mode": "amount", "value": 150.0, "label": "전력"}]
+
+
+def test_chat_can_set_and_remove_a_fixed_holding(project):
+    provider = ScriptedProvider(
+        Reply("", [ToolCall("a", "remove_allocation", {"sleeve": "satellite", "symbol": "ZAPP"}),
+                   ToolCall("b", "set_fixed", {"symbol": "ZAPP", "mode": "shares", "value": 10})]),
+        Reply("ZAPP을 10주로 고정했어요."),
+        Reply("", [ToolCall("c", "remove_fixed", {"symbol": "ZAPP"})]),
+        Reply("뺐어요."),
+    )
+    ctx, client = client_for(project, provider=provider)
+    res = client.post("/api/chat", json={"message": "ZAPP은 10주로 고정해 줘"}).json()
+    assert res["ok"] and res["changes"][-1] == "ZAPP 고정 10주 추가"
+    assert res["draft"]["portfolio"]["fixed"] == [{"symbol": "ZAPP", "mode": "shares", "value": 10.0, "label": ""}]
+    assert ctx.mock.submitted == []  # still no orders from the chat
+    res = client.post("/api/chat", json={"message": "다시 빼 줘"}).json()
+    assert res["draft"]["portfolio"]["fixed"] == []

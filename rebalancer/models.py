@@ -32,6 +32,25 @@ class Allocation:
 
 
 @dataclass(frozen=True)
+class FixedHolding:
+    """A holding kept at a fixed size instead of a % target.
+
+    shares: keep this many shares. Bought up to it, never sold by the app.
+    amount: keep this much money in it (base currency). Bought up to it, and trimmed
+    back to it in a rebalance.
+    """
+
+    symbol: str
+    shares: Optional[float] = None
+    amount: Optional[float] = None
+    label: str = ""
+
+    @property
+    def mode(self) -> str:
+        return "shares" if self.shares is not None else "amount"
+
+
+@dataclass(frozen=True)
 class Quote:
     bid: Optional[float] = None
     ask: Optional[float] = None

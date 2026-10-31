@@ -34,6 +34,11 @@ def sleeve_weights(cfg: Config, weights: dict[str, float]) -> dict[str, float]:
     return out
 
 
+def fixed_weight(cfg: Config, weights: dict[str, float]) -> float:
+    """The fixed holdings' combined weight."""
+    return sum(w for sym, w in weights.items() if sym in cfg.fixed_symbols)
+
+
 def _other_cash(snap: AccountSnapshot, names_only: bool = False) -> str:
     held = {c: a for c, a in snap.other_cash.items() if a > 0}
     if names_only:
@@ -73,6 +78,12 @@ def format_plan(cfg: Config, snap: AccountSnapshot, plan: Plan) -> str:
         lines.append(
             f"{SLEEVE_LABELS[s]}: 목표 {target_sleeves[s]:.0f}%, 현재 {now_sleeves[s] * 100:.1f}%, "
             f"실행 후 {after_sleeves[s] * 100:.1f}%"
+        )
+    if cfg.fixed:
+        lines.append(
+            f"고정: 목표 {fixed_weight(cfg, plan.target_weights) * 100:.1f}%, "
+            f"현재 {fixed_weight(cfg, plan.current_weights) * 100:.1f}%, "
+            f"실행 후 {fixed_weight(cfg, plan.projected_weights) * 100:.1f}%"
         )
 
     lines.append("")
@@ -127,6 +138,12 @@ def format_check(cfg: Config) -> str:
         lines.append(f"  {a.symbol} {a.target_pct:g}% {a.label}")
         lines.append(f"    이유: {a.thesis}")
         lines.append(f"    틀렸다고 볼 조건: {a.invalidation}")
+    if cfg.fixed:
+        lines.append("")
+        lines.append("고정 종목 (% 목표 대신 주 수나 금액으로 유지)")
+        for f in cfg.fixed:
+            size = f"{f.shares:g}주 (사기만 하고 팔지 않아요)" if f.shares is not None else f"{f.amount:,.2f} {cfg.base_currency}"
+            lines.append(f"  {f.symbol:<6}{size}  {f.label}".rstrip())
     if cfg.exit_symbols:
         lines.append("")
         lines.append(f"정리 대상: {', '.join(cfg.exit_symbols)} (목표에서 뺀 종목이에요. 보유 중이면 리밸런싱 때 팔아요.)")

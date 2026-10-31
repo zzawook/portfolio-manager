@@ -6,7 +6,7 @@ from typing import Any
 
 import yaml
 
-from .models import SATELLITE, SLEEVES, Allocation, Instrument
+from .models import SATELLITE, SLEEVES, Allocation, FixedHolding, Instrument
 
 
 class ConfigError(ValueError):
@@ -146,8 +146,10 @@ TOP_LEVEL_KEYS = {
     "allocations",
     "web",
     "notify",
+    "fixed",
 }
-PORTFOLIO_KEYS = {"instruments", "allocations"}
+PORTFOLIO_KEYS = {"instruments", "allocations", "fixed"}
+FIXED_KEYS = {"symbol", "shares", "amount", "label"}
 INSTRUMENT_KEYS = {"name", "exchange", "currency", "conid"}
 ALLOCATION_KEYS = {"symbol", "target", "label", "thesis", "invalidation"}
 
@@ -165,6 +167,11 @@ class Config:
     fees: FeeSettings = field(default_factory=FeeSettings)
     web: WebSettings = field(default_factory=WebSettings)
     notify: NotifySettings = field(default_factory=NotifySettings)
+    fixed: tuple[FixedHolding, ...] = ()
+
+    @property
+    def fixed_symbols(self) -> set[str]:
+        return {f.symbol for f in self.fixed}
 
     def symbol_targets(self) -> dict[str, float]:
         """Target weight per symbol in percent, summed across sleeves (IGLN core + satellite)."""
@@ -185,8 +192,8 @@ class Config:
     @property
     def exit_symbols(self) -> list[str]:
         """Instruments kept in the list without a target: sold at the next rebalance."""
-        allocated = {a.symbol for a in self.allocations}
-        return [s for s in self.instruments if s not in allocated]
+        kept = {a.symbol for a in self.allocations} | self.fixed_symbols
+        return [s for s in self.instruments if s not in kept]
 
     @property
     def allowlist(self) -> set[str]:
@@ -299,6 +306,40 @@ def parse_allocations(raw_allocs: dict[str, Any] | None) -> tuple[Allocation, ..
     return tuple(allocs)
 
 
+def parse_fixed(raw_fixed: Any) -> tuple[FixedHolding, ...]:
+    """`fixed:` in portfolio.yaml: holdings kept at a number of shares or an amount of money."""
+    if raw_fixed in (None, ""):
+        return ()
+    if not isinstance(raw_fixed, list):
+        raise ConfigError("fixed는 목록이어야 해요. 예: - {symbol: CSPX, shares: 10}")
+    out: list[FixedHolding] = []
+    for item in raw_fixed:
+        if not isinstance(item, dict):
+            raise ConfigError(f"fixed 항목 형식이 잘못됐어요: {item}")
+        unknown = sorted(set(item) - FIXED_KEYS)
+        if unknown:
+            raise ConfigError(f"fixed의 {item.get('symbol')}에 알 수 없는 항목이 있어요: {', '.join(unknown)}")
+        symbol = str(item.get("symbol") or "").strip().upper()
+        if not symbol:
+            raise ConfigError(f"fixed 항목에 symbol이 없어요: {item}")
+        has_shares, has_amount = item.get("shares") is not None, item.get("amount") is not None
+        if has_shares == has_amount:
+            raise ConfigError(f"fixed의 {symbol}: shares(주 수)와 amount(금액) 중 하나만 적어요.")
+        try:
+            value = float(item["shares"] if has_shares else item["amount"])
+        except (TypeError, ValueError) as e:
+            raise ConfigError(f"fixed의 {symbol}: 숫자를 적어야 해요.") from e
+        out.append(
+            FixedHolding(
+                symbol=symbol,
+                shares=value if has_shares else None,
+                amount=None if has_shares else value,
+                label=str(item.get("label") or "").strip(),
+            )
+        )
+    return tuple(out)
+
+
 def parse_config(raw: dict[str, Any], path: Path | None = None, portfolio_path: Path | None = None) -> Config:
     unknown = sorted(set(raw) - TOP_LEVEL_KEYS)
     if unknown:
@@ -326,6 +367,7 @@ def parse_config(raw: dict[str, Any], path: Path | None = None, portfolio_path: 
         fees=fees,
         web=web,
         notify=notify,
+        fixed=parse_fixed(raw.get("fixed")),
     )
 
 
@@ -334,14 +376,33 @@ def portfolio_problems(cfg: Config) -> list[str]:
     errors: list[str] = []
     r = cfg.rules
 
-    if not cfg.allocations:
+    if not cfg.allocations and not cfg.fixed:
         errors.append("목표 비중이 비어 있어요.")
 
     total = sum(a.target_pct for a in cfg.allocations)
-    if abs(total - 100) > 0.01:
+    if cfg.fixed:
+        # % targets are shares of the whole account; the fixed holdings take the rest.
+        if total > 100 + 0.01:
+            errors.append(f"목표 비중 합계가 {total:g}%예요. 고정 종목이 있으면 100%보다 작아야 해요.")
+    elif abs(total - 100) > 0.01:
         gap = total - 100
         direction = "넘쳐요" if gap > 0 else "모자라요"
         errors.append(f"목표 비중 합계가 {total:g}%예요. 100%가 돼야 해요 ({abs(gap):g}%p {direction}).")
+
+    allocated = {a.symbol for a in cfg.allocations}
+    fixed_seen: set[str] = set()
+    for f in cfg.fixed:
+        if f.symbol in fixed_seen:
+            errors.append(f"{f.symbol}: 고정 종목에 두 번 들어 있어요.")
+        fixed_seen.add(f.symbol)
+        if f.symbol not in cfg.instruments:
+            errors.append(f"{f.symbol}: instruments에 없는 종목이에요.")
+        if f.symbol in allocated:
+            errors.append(f"{f.symbol}: 고정 종목이면서 % 목표도 있어요. 둘 중 하나만 쓰세요.")
+        value = f.shares if f.shares is not None else f.amount
+        if value is None or not value > 0:
+            unit = "주 수" if f.mode == "shares" else "금액"
+            errors.append(f"{f.symbol} (고정): {unit}는 0보다 커야 해요.")
 
     seen: set[tuple[str, str]] = set()
     for a in cfg.allocations:

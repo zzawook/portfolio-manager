@@ -53,7 +53,7 @@ from .notify import Mailer, login_mail, unfilled_mail
 from .models import CORE, SATELLITE, AccountSnapshot, Plan
 from .planner import CONTRIBUTION, MODE_LABELS, REBALANCE, REBALANCE_BUYS, PlanError, build_plan, fx_cash
 from .portfolio import Draft, DraftConflict, DraftError, save_portfolio
-from .report import fee_rule, sleeve_weights
+from .report import fee_rule, fixed_weight, sleeve_weights
 from .state import State, month_key, state_path_for
 
 log = logging.getLogger(__name__)
@@ -98,7 +98,8 @@ def plan_view(cfg: Config, plan: Plan, problems: list[str]) -> dict:
             "target": target * 100,
             "now": plan.current_weights.get(sym, 0.0) * 100,
             "after": plan.projected_weights.get(sym, 0.0) * 100,
-            "exit": target == 0,
+            "exit": target == 0 and sym not in cfg.fixed_symbols,
+            "fixed": sym in cfg.fixed_symbols,
         }
         for sym, target in plan.target_weights.items()
     ]
@@ -149,7 +150,19 @@ def plan_view(cfg: Config, plan: Plan, problems: list[str]) -> dict:
         "sleeves": [
             {"sleeve": s, "target": targets[s], "now": now_sleeves[s] * 100, "after": after_sleeves[s] * 100}
             for s in (CORE, SATELLITE)
-        ],
+        ]
+        + (
+            [
+                {
+                    "sleeve": "fixed",
+                    "target": fixed_weight(cfg, plan.target_weights) * 100,
+                    "now": fixed_weight(cfg, plan.current_weights) * 100,
+                    "after": fixed_weight(cfg, plan.projected_weights) * 100,
+                }
+            ]
+            if cfg.fixed
+            else []
+        ),
         "warnings": list(plan.warnings),
         "problems": list(problems),
         "leftover_note": leftover,
@@ -905,7 +918,7 @@ class App:
             view = self.draft.view()
             holdings = self._holdings["view"] if self._holdings else None
         portfolio = view["portfolio"]
-        allocated = {a["symbol"] for a in portfolio["allocations"]}
+        allocated = {a["symbol"] for a in portfolio["allocations"]} | {f["symbol"] for f in portfolio["fixed"]}
         sleeves = {CORE: 0.0, SATELLITE: 0.0}
         for a in portfolio["allocations"]:
             sleeves[a["sleeve"]] += a["target"]
@@ -913,6 +926,7 @@ class App:
             "allocations": portfolio["allocations"],
             "sleeve_targets": sleeves,
             "sum": round(sum(sleeves.values()), 4),
+            "fixed": portfolio["fixed"],
             "exits": [i["symbol"] for i in portfolio["instruments"] if i["symbol"] not in allocated],
             "instruments": portfolio["instruments"],
             "problems": view["problems"],
@@ -947,6 +961,15 @@ class App:
         held = self._is_held(symbol.strip().upper())
         with self.lock:
             return self.draft.remove_allocation(sleeve, symbol, held)
+
+    def set_fixed(self, **kwargs: Any) -> str:
+        with self.lock:
+            return self.draft.set_fixed(**kwargs)
+
+    def remove_fixed(self, symbol: str) -> str:
+        held = self._is_held(symbol.strip().upper())
+        with self.lock:
+            return self.draft.remove_fixed(symbol, held)
 
     def preview_orders(self, force_rebalance: bool) -> dict:
         try:
