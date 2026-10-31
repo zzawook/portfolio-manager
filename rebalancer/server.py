@@ -39,7 +39,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from pydantic import BaseModel
 
 from .assistant import Assistant, AssistantBusy
-from .chatlog import ChatLog, new_id
+from .chatlog import ChatLog
 from .chatgpt_auth import CALLBACK_PATH, ChatGPTAuth, ChatGPTAuthError
 from .webauth import COOKIE_NAME, MAX_DAYS, LoginError, WebAuth
 from .brokers.ibkr import GatewayClient, IbkrBroker, IbkrError, account_id_for, search_contracts
@@ -280,8 +280,6 @@ class App:
         self._dropped_since: Optional[float] = None  # when a dropped brokerage session was first seen
         self.mailer = Mailer(self.saved.notify)
         self.chatlog = ChatLog(self.config_path.parent / "chats")
-        self.chat_id = new_id()
-        self.chat_started = datetime.now().isoformat(timespec="seconds")
         self._unchecked_since: Optional[float] = None  # orders waiting, but IBKR can't be asked
         self._login_mailed = False
 
@@ -311,6 +309,7 @@ class App:
                 currency=self.saved.base_currency,
                 fee_rule=fee_rule(self.saved),
             )
+            self.assistant.on_turn = self.chatlog.save  # every finished turn, for '지난 대화'
 
     # Basics ------------------------------------------------------------------
 
@@ -857,10 +856,6 @@ class App:
             raise ApiError(409, str(e)) from e
         except ValueError as e:
             raise ApiError(400, str(e)) from e
-        try:
-            self.chatlog.save(self.chat_id, self.chat_started, list(self.assistant.transcript))
-        except OSError as e:  # the chat itself worked; only the copy for later is missing
-            logging.getLogger("rebalancer.chat").warning("could not save the conversation: %s", e)
         with self.lock:
             draft = self.draft.view()
         return {**result, "draft": draft, "chat": self.chat_view()}
@@ -871,13 +866,28 @@ class App:
                 self.assistant.reset()
             except AssistantBusy as e:
                 raise ApiError(409, str(e)) from e
-        # The finished conversation is already saved after each turn; start a new file.
-        self.chat_id = new_id()
-        self.chat_started = datetime.now().isoformat(timespec="seconds")
-        return self.chat_view()
+        return self.chat_view()  # the finished conversation was saved after its last turn
+
+    def _current_chat(self) -> Optional[str]:
+        return self.assistant.conversation_id if self.assistant is not None else None
 
     def past_chats(self) -> dict:
-        return {"chats": [c for c in self.chatlog.summaries() if c["id"] != self.chat_id]}
+        current = self._current_chat()
+        return {"chats": [c for c in self.chatlog.summaries() if c["id"] != current]}
+
+    def resume_chat(self, chat_id: str) -> dict:
+        """Carry on a past conversation in the chat panel. The open one stays in the list."""
+        if self.assistant is None:
+            raise ApiError(503, self.chat_view()["reason"] or "채팅이 꺼져 있어요.")
+        data = self.chatlog.get(chat_id)
+        if data is None:
+            raise ApiError(404, "그 대화를 찾을 수 없어요.")
+        if chat_id != self.assistant.conversation_id:
+            try:
+                self.assistant.resume(chat_id, str(data.get("started_at") or ""), data["transcript"])
+            except AssistantBusy as e:
+                raise ApiError(409, str(e)) from e
+        return self.chat_view()
 
     def past_chat(self, chat_id: str) -> dict:
         data = self.chatlog.get(chat_id)
@@ -886,7 +896,7 @@ class App:
         return data
 
     def delete_chat(self, chat_id: str) -> dict:
-        if chat_id == self.chat_id:
+        if chat_id == self._current_chat():
             raise ApiError(400, "지금 대화는 '새 대화'로 끝낸 뒤에 지울 수 있어요.")
         if not self.chatlog.delete(chat_id):
             raise ApiError(404, "그 대화를 찾을 수 없어요.")
@@ -1300,6 +1310,10 @@ def create_app(ctx: App, allowed_hosts: set[str], webauth: Optional[WebAuth] = N
     @app.delete("/api/chats/{chat_id}")
     def delete_chat(chat_id: str):
         return ctx.delete_chat(chat_id)
+
+    @app.post("/api/chats/{chat_id}/resume")
+    def resume_chat(chat_id: str):
+        return ctx.resume_chat(chat_id)
 
     @app.post("/api/chatgpt/login")
     def chatgpt_login():

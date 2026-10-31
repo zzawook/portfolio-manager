@@ -441,7 +441,7 @@ def test_finished_conversations_can_be_read_again_and_deleted(project):
     assert [m["role"] for m in past["transcript"]] == ["user", "assistant"]
     assert (project / "chats" / f"{chats[0]['id']}.json").stat().st_mode & 0o777 == 0o600
 
-    assert client.delete(f"/api/chats/{ctx.chat_id}").status_code == 400  # not the open one
+    assert client.delete(f"/api/chats/{ctx.assistant.conversation_id}").status_code == 400  # not the open one
     assert client.delete(f"/api/chats/{chats[0]['id']}").json()["chats"] == []
     assert client.get("/api/chats/../config").status_code == 404
     assert client.get("/api/chats/" + "0" * 32).status_code == 404
@@ -513,3 +513,35 @@ def test_chat_can_set_and_remove_a_fixed_holding(project):
     assert ctx.mock.submitted == []  # still no orders from the chat
     res = client.post("/api/chat", json={"message": "다시 빼 줘"}).json()
     assert res["draft"]["portfolio"]["fixed"] == []
+
+
+class RecordingProvider(ScriptedProvider):
+    def __init__(self, *steps):
+        super().__init__(*steps)
+        self.seen = []
+
+    def complete(self, system, history, tools):
+        self.seen.append([dict(t) for t in history])
+        return super().complete(system, history, tools)
+
+
+def test_a_past_conversation_can_be_continued(project):
+    provider = RecordingProvider(Reply("VWRA는 40%예요."), Reply("두 번째 대화예요."), Reply("이어서 답해요."))
+    ctx, client = client_for(project, provider=provider)
+    client.post("/api/chat", json={"message": "VWRA 비중이 얼마야?"})
+    first = ctx.assistant.conversation_id
+    client.post("/api/chat/reset")
+    client.post("/api/chat", json={"message": "다른 질문"})
+    second = ctx.assistant.conversation_id
+
+    chat = client.post(f"/api/chats/{first}/resume").json()
+    assert [m["text"] for m in chat["transcript"]] == ["VWRA 비중이 얼마야?", "VWRA는 40%예요."]
+    assert [c["id"] for c in client.get("/api/chats").json()["chats"]] == [second]  # the other one is kept
+
+    client.post("/api/chat", json={"message": "그럼 50%로 올리면?"})
+    seen = provider.seen[-1]
+    assert [t["role"] for t in seen] == ["user", "assistant", "user"]
+    assert seen[0]["text"] == "VWRA 비중이 얼마야?" and seen[1]["text"] == "VWRA는 40%예요."
+    saved = client.get(f"/api/chats/{first}").json()
+    assert [m["role"] for m in saved["transcript"]] == ["user", "assistant", "user", "assistant"]
+    assert client.post("/api/chats/" + "0" * 32 + "/resume").status_code == 404

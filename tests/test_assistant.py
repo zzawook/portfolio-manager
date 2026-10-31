@@ -148,3 +148,26 @@ def test_long_messages_are_refused():
     assistant = Assistant(ScriptedProvider(), host=None, rules=None)
     with pytest.raises(ValueError):
         assistant.send("가" * 5000)
+
+
+def test_history_from_a_saved_transcript():
+    from rebalancer.assistant import history_from_transcript
+
+    history = history_from_transcript(
+        [
+            {"role": "user", "text": "WDGF 5%로"},
+            {"role": "assistant", "text": "바꿨어요.", "changes": ["WDGF 위성 5% (기존 10%)"]},
+            {"role": "user", "text": "실패한 질문"},
+            {"role": "error", "text": "연결 오류", "changes": []},
+            {"role": "user", "text": "다음 질문"},
+            {"role": "assistant", "text": "답이에요.", "changes": []},
+        ]
+    )
+    assert [(t["role"], t["text"].split("\n")[0]) for t in history] == [
+        ("user", "WDGF 5%로"),
+        ("assistant", "바꿨어요."),
+        ("user", "다음 질문"),
+        ("assistant", "답이에요."),
+    ]
+    assert "WDGF 위성 5% (기존 10%)" in history[1]["text"]
+    assert all(t.get("calls") == [] and t.get("raw") is None for t in history if t["role"] == "assistant")

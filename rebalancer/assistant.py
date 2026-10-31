@@ -14,8 +14,10 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from typing import Any, Protocol
+from datetime import datetime
+from typing import Any, Callable, Optional, Protocol
 
+from .chatlog import new_id
 from .llm import ChatProvider, describe_error
 
 log = logging.getLogger(__name__)
@@ -230,6 +232,32 @@ class AssistantBusy(RuntimeError):
     pass
 
 
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def history_from_transcript(transcript: list[dict]) -> list[dict]:
+    """The model's view of an earlier conversation, rebuilt from what the screen showed.
+    A message whose reply failed is left out, as it is in a live chat. Draft changes a
+    reply made are noted in its text so the model knows what it did."""
+    history: list[dict] = []
+    pending_user: Optional[str] = None
+    for m in transcript:
+        role, text = m.get("role"), str(m.get("text") or "")
+        if role == "user":
+            pending_user = text
+        elif role == "assistant" and pending_user is not None:
+            changes = [str(c) for c in m.get("changes") or []]
+            if changes:
+                text += "\n\n(이때 초안에 반영한 변경: " + ", ".join(changes) + ")"
+            history.append({"role": "user", "text": pending_user})
+            history.append({"role": "assistant", "text": text, "calls": [], "raw": None})
+            pending_user = None
+        elif role == "error":
+            pending_user = None
+    return history
+
+
 def _dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
@@ -250,6 +278,11 @@ class Assistant:
         self.fee_rule = fee_rule
         self.history: list[dict] = []
         self.transcript: list[dict] = []
+        self.conversation_id = new_id()
+        self.started_at = _now()
+        # Called after every turn, still inside the lock, to keep a copy of the conversation:
+        # on_turn(conversation_id, started_at, transcript).
+        self.on_turn: Optional[Callable[[str, str, list[dict]], None]] = None
         self._lock = threading.Lock()
 
     @property
@@ -262,6 +295,23 @@ class Assistant:
         try:
             self.history = []
             self.transcript = []
+            self.conversation_id = new_id()
+            self.started_at = _now()
+        finally:
+            self._lock.release()
+
+    def resume(self, conversation_id: str, started_at: str, transcript: list[dict]) -> None:
+        """Carry on an earlier conversation. Its messages show again, and the model gets
+        their text. Tool calls and results from back then are not replayed: the model
+        reads the current draft in the system prompt on every turn anyway."""
+        if not self._lock.acquire(blocking=False):
+            raise AssistantBusy("답하는 중에는 다른 대화로 바꿀 수 없어요.")
+        try:
+            self.transcript = [dict(m) for m in transcript if isinstance(m, dict)][-MAX_TRANSCRIPT:]
+            self.history = history_from_transcript(self.transcript)
+            self._trim()
+            self.conversation_id = conversation_id
+            self.started_at = started_at or _now()
         finally:
             self._lock.release()
 
@@ -292,10 +342,20 @@ class Assistant:
             del self.history[checkpoint:]
             message = describe_error(e)
             self._log({"role": "error", "text": message, "changes": changes})
+            self._keep()
             return {"ok": False, "reply": message, "changes": changes}
         self._log({"role": "assistant", "text": reply, "changes": changes})
         self._trim()
+        self._keep()
         return {"ok": True, "reply": reply, "changes": changes}
+
+    def _keep(self) -> None:
+        if self.on_turn is None:
+            return
+        try:
+            self.on_turn(self.conversation_id, self.started_at, list(self.transcript))
+        except OSError as e:  # the chat itself worked; only the copy for later is missing
+            log.warning("could not save the conversation: %s", e)
 
     def _loop(self, changes: list[str]) -> str:
         for _ in range(MAX_STEPS):

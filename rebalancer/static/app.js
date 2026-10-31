@@ -1048,7 +1048,7 @@ function renderChatList(chats) {
         ),
       ),
     ),
-    el("p", { class: "fine", text: "최근 100개 대화까지 남아요. 지난 대화는 읽기만 할 수 있어요." }),
+    el("p", { class: "fine", text: "최근 100개 대화까지 남아요. 대화를 열고 '이 대화 이어가기'를 누르면 채팅 창에서 이어서 할 수 있어요." }),
   );
 }
 
@@ -1071,6 +1071,13 @@ async function openPastChat(id) {
       el("small", { class: "hint", text: whenLabel(data.started_at) }),
       el("button", {
         type: "button",
+        class: "btn primary small resume",
+        text: "이 대화 이어가기",
+        disabled: S.chatBusy,
+        onclick: () => resumeChat(id),
+      }),
+      el("button", {
+        type: "button",
         class: "btn ghost small danger-text",
         text: "이 대화 지우기",
         onclick: async () => {
@@ -1087,6 +1094,23 @@ async function openPastChat(id) {
     ),
     log,
   );
+}
+
+// The chat panel carries on a past conversation; the open one stays in the list.
+async function resumeChat(id) {
+  const hadChat = S.app.chat.transcript.length > 0;
+  try {
+    S.app.chat = await api("POST", `/api/chats/${encodeURIComponent(id)}/resume`);
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  $("#chats-dialog").close();
+  setPane("chat");
+  renderChat();
+  toast(hadChat ? "지난 대화를 이어서 해요. 하던 대화는 지난 대화에 남아 있어요." : "지난 대화를 이어서 해요.");
+  const input = $("#chat-input");
+  if (!input.disabled) input.focus();
 }
 
 // IBKR login status -------------------------------------------------------------------

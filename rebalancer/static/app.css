@@ -1277,6 +1277,7 @@ table.returns-table tfoot td {
   top: -18px;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: -18px 0 0;
@@ -1285,8 +1286,11 @@ table.returns-table tfoot td {
   border-bottom: 1px solid var(--rule);
 }
 
-.past-chat-tools .danger-text {
+.past-chat-tools .resume {
   margin-left: auto;
+}
+
+.past-chat-tools .danger-text {
   color: var(--critical);
 }
 
