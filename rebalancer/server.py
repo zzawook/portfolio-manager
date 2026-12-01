@@ -352,6 +352,7 @@ class App:
                 rules=self.saved.rules,
                 currency=self.saved.base_currency,
                 fee_rule=fee_rule(self.saved),
+                web_search=self.saved.assistant.web_search,
             )
             self.assistant.on_turn = self.chatlog.save  # every finished turn, for '지난 대화'
 
@@ -656,6 +657,7 @@ class App:
             "auth": auth,
             "callback": f"http://127.0.0.1:{self.port}{CALLBACK_PATH}",
             "busy": bool(self.assistant and self.assistant.busy),
+            "web_search": bool(self.assistant and self.assistant.can_search),
             "transcript": list(self.assistant.transcript) if self.assistant else [],
         }
 
@@ -1374,6 +1376,10 @@ def create_app(ctx: App, allowed_hosts: set[str], webauth: Optional[WebAuth] = N
     @app.get("/api/chat")
     def get_chat():
         return ctx.chat_view()
+
+    @app.get("/api/chat/activity")
+    def chat_activity():
+        return {"activity": ctx.assistant.activity if ctx.assistant else ""}
 
     @app.post("/api/chat")
     def chat(body: ChatBody):

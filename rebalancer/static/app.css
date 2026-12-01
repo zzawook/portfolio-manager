@@ -1373,6 +1373,31 @@ table.returns-table tfoot td {
   padding-left: 16px;
 }
 
+.sources {
+  margin-top: 8px;
+  font-size: var(--fs-xs);
+}
+
+.sources strong {
+  display: block;
+  margin-bottom: 2px;
+}
+
+.sources ul {
+  padding-left: 16px;
+}
+
+.msg a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.sources small {
+  color: var(--muted);
+}
+
 .typing {
   align-self: flex-start;
   font-size: var(--fs-s);

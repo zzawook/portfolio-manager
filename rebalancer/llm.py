@@ -16,6 +16,11 @@ Neutral conversation turns:
 
 Tools are {"name", "description", "parameters" (JSON schema)}.
 
+A provider that can reach the web also has web_search(system, query) -> WebAnswer: one
+separate request with only the provider's hosted search tool on. The provider's servers
+do the fetching, so this app never opens an address a model picked (the IBKR Gateway on
+127.0.0.1 holds a live session). openai-compatible servers have no such tool.
+
 API keys are read from environment variables and only ever sent to the provider.
 """
 
@@ -52,6 +57,12 @@ class Reply:
     raw: Any = None  # provider-specific; passed back unchanged on the next request
 
 
+@dataclass
+class WebAnswer:
+    text: str
+    sources: list[dict] = field(default_factory=list)  # {"title", "url"}, http and https only
+
+
 class ProviderError(RuntimeError):
     """A provider call failed. The message is written for the person using the app."""
 
@@ -62,6 +73,14 @@ class ChatProvider(Protocol):
     model: str
 
     def complete(self, system: str, history: list[dict], tools: list[dict]) -> Reply: ...
+
+
+def _add_source(sources: list[dict], url: Any, title: Any) -> None:
+    url = str(url or "").strip()
+    parts = urlparse(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc or any(s["url"] == url for s in sources):
+        return
+    sources.append({"title": str(title or "").strip() or parts.netloc, "url": url})
 
 
 def _tool_call(call_id: Any, name: Any, arguments: Any) -> ToolCall:
@@ -112,6 +131,32 @@ def anthropic_messages(history: list[dict]) -> list[dict]:
     return out
 
 
+# The basic versions work on every model assistant.model can name. The newer ones need
+# code execution underneath, which some models refuse without extra settings.
+ANTHROPIC_WEB_TOOLS = [
+    {"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
+    {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 3, "citations": {"enabled": True}},
+]
+MAX_PAUSED_TURNS = 4  # a long server-side search comes back as pause_turn and is sent again
+
+
+def anthropic_web_answer(content: list) -> WebAnswer:
+    texts: list[str] = []
+    sources: list[dict] = []
+    for block in content:
+        kind = getattr(block, "type", None)
+        if kind == "text":
+            texts.append(getattr(block, "text", "") or "")
+            for cite in getattr(block, "citations", None) or []:
+                _add_source(sources, getattr(cite, "url", ""), getattr(cite, "title", ""))
+        elif kind == "web_fetch_tool_result":  # citations of a fetched page carry no address
+            result = getattr(block, "content", None)
+            if getattr(result, "type", None) == "web_fetch_result":
+                _add_source(sources, getattr(result, "url", ""), getattr(getattr(result, "content", None), "title", ""))
+    # A cited sentence arrives split over several blocks, so they are joined as they are.
+    return WebAnswer("".join(texts).strip(), sources)
+
+
 class AnthropicProvider:
     name = "anthropic"
     label = "Anthropic"
@@ -146,6 +191,22 @@ class AnthropicProvider:
         if not content:
             content = [{"type": "text", "text": text or "(빈 답)"}]
         return Reply(text, calls, raw=content)
+
+    def web_search(self, system: str, query: str) -> WebAnswer:
+        messages: list[dict] = [{"role": "user", "content": query}]
+        for _ in range(MAX_PAUSED_TURNS):
+            response = self.client.messages.create(
+                model=self.model, max_tokens=self.max_tokens, system=system, tools=ANTHROPIC_WEB_TOOLS, messages=messages
+            )
+            if response.stop_reason != "pause_turn":
+                break
+            messages = [messages[0], {"role": "assistant", "content": list(response.content)}]
+        else:
+            raise ProviderError("웹 검색이 너무 오래 걸려서 멈췄어요.")
+        answer = anthropic_web_answer(list(response.content))
+        if not answer.text:
+            raise ProviderError(f"{self.label}에서 웹 검색 결과를 받지 못했어요.")
+        return answer
 
 
 # OpenAI and OpenAI-compatible -------------------------------------------------------
@@ -193,6 +254,26 @@ class _HttpProvider:
         if not isinstance(data, dict):
             raise ProviderError(f"{self.label}에서 알 수 없는 응답이 왔어요.")
         return data
+
+
+def responses_web_answer(output: Any, label: str) -> WebAnswer:
+    """The answer and cited pages from a Responses API result that used web_search."""
+    texts: list[str] = []
+    sources: list[dict] = []
+    for item in output or []:
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        for part in item.get("content") or []:
+            if not isinstance(part, dict) or part.get("type") != "output_text" or not part.get("text"):
+                continue
+            texts.append(part["text"])
+            for note in part.get("annotations") or []:
+                if isinstance(note, dict) and note.get("type") == "url_citation":
+                    _add_source(sources, note.get("url"), note.get("title"))
+    text = "\n".join(texts).strip()
+    if not text:
+        raise ProviderError(f"{label}에서 웹 검색 결과를 받지 못했어요.")
+    return WebAnswer(text, sources)
 
 
 def responses_input(history: list[dict]) -> list[dict]:
@@ -268,6 +349,18 @@ class OpenAIResponsesProvider(_HttpProvider):
                 note += " config.yaml의 assistant.max_tokens를 늘려 보세요."
             text = (text + "\n\n" if text else "") + note
         return Reply(text, calls, raw=output)
+
+    def web_search(self, system: str, query: str) -> WebAnswer:
+        body: dict[str, Any] = {
+            "model": self.model,
+            "instructions": system,
+            "input": [{"role": "user", "content": query}],
+            "tools": [{"type": "web_search"}],
+            "max_output_tokens": self.max_tokens,
+        }
+        if self.reasoning_effort:
+            body["reasoning"] = {"effort": self.reasoning_effort}
+        return responses_web_answer(self._post("/responses", body).get("output"), self.label)
 
 
 def chat_messages(history: list[dict]) -> list[dict]:
@@ -452,7 +545,8 @@ class ChatGPTPlanProvider:
     def status(self) -> dict:
         return self.auth.status()
 
-    def complete(self, system: str, history: list[dict], tools: list[dict]) -> Reply:
+    def _respond(self, system: str, items: list[dict], tools: list[dict]) -> tuple[dict, list]:
+        """Send one request and read its stream. Returns the final response and its output items."""
         try:
             token = self.auth.access_token()
         except ChatGPTAuthError as e:
@@ -460,19 +554,8 @@ class ChatGPTPlanProvider:
         body: dict[str, Any] = {
             "model": self.model,
             "instructions": system,
-            "input": plan_input(history),
-            # The plan route takes function tools grouped in a namespace (which needs a description).
-            "tools": [
-                {
-                    "type": "namespace",
-                    "name": TOOL_NAMESPACE,
-                    "description": "포트폴리오 초안을 읽고 고치는 도구예요. 주문은 보낼 수 없어요.",
-                    "tools": [
-                        {"type": "function", "name": t["name"], "description": t["description"], "parameters": t["parameters"]}
-                        for t in tools
-                    ],
-                }
-            ],
+            "input": items,
+            "tools": tools,
             "store": False,
             "stream": True,
         }
@@ -522,7 +605,22 @@ class ChatGPTPlanProvider:
                 close()
         if final is None:
             raise ProviderError("ChatGPT 답이 중간에 끊겼어요. 다시 보내 주세요.")
-        output = final.get("output") or streamed
+        return final, final.get("output") or streamed
+
+    def complete(self, system: str, history: list[dict], tools: list[dict]) -> Reply:
+        # The plan route takes function tools grouped in a namespace (which needs a description).
+        grouped = [
+            {
+                "type": "namespace",
+                "name": TOOL_NAMESPACE,
+                "description": "포트폴리오 초안을 읽고 고치는 도구예요. 주문은 보낼 수 없어요.",
+                "tools": [
+                    {"type": "function", "name": t["name"], "description": t["description"], "parameters": t["parameters"]}
+                    for t in tools
+                ],
+            }
+        ]
+        final, output = self._respond(system, plan_input(history), grouped)
         calls: list[ToolCall] = []
         texts: list[str] = []
         for item in output:
@@ -539,6 +637,11 @@ class ChatGPTPlanProvider:
             text = (text + "\n\n" if text else "") + "답이 중간에 끊겼어요."
         return Reply(text, calls, raw=_replayable(output))
 
+    def web_search(self, system: str, query: str) -> WebAnswer:
+        items = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": query}]}]
+        _, output = self._respond(system, items, [{"type": "web_search"}])
+        return responses_web_answer(output, self.label)
+
 
 # Choosing a provider --------------------------------------------------------------
 
@@ -554,6 +657,8 @@ def settings_problem(settings: AssistantSettings) -> str:
         return "assistant.reasoning_effort는 provider가 openai나 chatgpt일 때만 쓸 수 있어요."
     if settings.max_tokens < 256:
         return "assistant.max_tokens는 256 이상이어야 해요."
+    if not isinstance(settings.web_search, bool):
+        return "assistant.web_search는 true나 false로 적어 주세요."
     return ""
 
 

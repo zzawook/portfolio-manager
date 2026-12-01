@@ -8,7 +8,7 @@ Jae Hyeok's personal app that keeps an IBKR account at target ETF weights (core/
 - `rebalancer/jobs.py`, `execute.py`: order jobs; every IBKR warning waits for a human answer
 - `rebalancer/brokers/`: `mock` (example files) and `ibkr` (Client Portal Gateway on https://127.0.0.1:5000)
 - `rebalancer/server.py` + `static/`: FastAPI web screen on 127.0.0.1 (Host check, per-run session token, CSP). From outside it is reached through Caddy (HTTPS) with a password (`webauth.py`)
-- `rebalancer/assistant.py`, `llm.py`, `chatgpt_auth.py`: chat that edits the draft only; default provider is the user's ChatGPT plan via Sign in with ChatGPT
+- `rebalancer/assistant.py`, `llm.py`, `chatgpt_auth.py`: chat that edits the draft only and can search the web (`search_web`); default provider is the user's ChatGPT plan via Sign in with ChatGPT
 - `config.yaml` (rules, fees, broker, assistant), `portfolio.yaml` (targets; the web screen saves here and backs up to `history/`)
 - `deploy/`: `push.sh` and `tunnel.sh` run on the PC; `install.sh`, `install-ibkr-gateway.sh` and `install-https.sh` run on the server
 
@@ -21,6 +21,7 @@ Jae Hyeok's personal app that keeps an IBKR account at target ETF weights (core/
 ## Rules that must keep holding
 
 - Orders go out only when the user presses the button in the plan dialog and confirms. The chat has no order tool and must never get one.
+- The model that sees the account never reads the web. `search_web` is a separate provider request with only the hosted search tool: no account data, no draft tools. Addresses in a query must come from the user or an earlier result (`_unknown_address`), and reply links work only for cited sources. The app itself never fetches a model-chosen URL, because the Gateway on 127.0.0.1 holds a live session.
 - Every IBKR order warning needs an explicit human answer. Never auto-confirm.
 - The app never asks for or stores the IBKR username or password. Login happens on the Gateway page.
 - Secrets stay out of git: `.env` (IBKR_ACCOUNT_ID, API keys) and `chatgpt-auth.json` (mode 600). Never print them.

@@ -604,3 +604,13 @@ def test_a_ticker_the_chat_adds_on_ibkr_gets_its_conid(project, monkeypatch):
     ctx = App(project / "config.yaml", broker_kind="ibkr", today=date(2027, 1, 5), gateway=NoMatch())
     text = ctx.set_fixed(symbol="XNAS", mode="amount", value=1000, instrument=instrument)
     assert "conid는 비워 뒀어요" in text
+
+
+def test_chat_activity_needs_the_session_token(project):
+    provider = ScriptedProvider(Reply("네."))
+    ctx, client = client_for(project, provider=provider)
+    assert client.get("/api/chat/activity").json() == {"activity": ""}
+    ctx.assistant.activity = "웹에서 찾는 중이에요: VWRA"
+    assert client.get("/api/chat/activity").json()["activity"] == "웹에서 찾는 중이에요: VWRA"
+    client.headers.pop("X-Session-Token")
+    assert client.get("/api/chat/activity").status_code == 403

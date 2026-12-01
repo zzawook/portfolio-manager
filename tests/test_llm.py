@@ -5,6 +5,7 @@ import pytest
 
 from rebalancer.config import AssistantSettings
 from rebalancer.llm import (
+    MAX_PAUSED_TURNS,
     AnthropicProvider,
     OpenAIChatProvider,
     OpenAIResponsesProvider,
@@ -206,3 +207,104 @@ def test_compatible_server_needs_base_url_and_model_but_not_always_a_key():
 def test_unknown_provider_is_reported():
     provider, reason = make_provider(AssistantSettings(provider="bard"), environ={})
     assert provider is None and "provider" in reason
+
+
+# Web search --------------------------------------------------------------------------
+
+
+def test_openai_web_search_uses_only_the_hosted_tool_and_reads_citations():
+    cite = lambda url, title="제목": {"type": "url_citation", "url": url, "title": title, "start_index": 0, "end_index": 1}  # noqa: E731
+    output = [
+        {"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search"}},
+        {
+            "type": "message",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": "보수는 0.12%예요.",
+                    "annotations": [
+                        cite("https://ishares.example/igln", "iShares"),
+                        cite("https://ishares.example/igln", "또 같은 곳"),
+                        cite("javascript:alert(1)"),
+                        cite("file:///etc/passwd"),
+                        cite("https://blog.example/a", ""),
+                    ],
+                }
+            ],
+        },
+    ]
+    session = FakeSession(FakeResponse({"output": output, "status": "completed"}))
+    provider = OpenAIResponsesProvider("sk-test", "gpt-6.1-sol", max_tokens=3000, session=session)
+    answer = provider.web_search("조사 규칙", "IGLN 보수")
+    body = session.posts[0]["json"]
+    assert body["tools"] == [{"type": "web_search"}]
+    assert body["instructions"] == "조사 규칙" and body["input"] == [{"role": "user", "content": "IGLN 보수"}]
+    assert answer.text == "보수는 0.12%예요."
+    assert answer.sources == [
+        {"title": "iShares", "url": "https://ishares.example/igln"},
+        {"title": "blog.example", "url": "https://blog.example/a"},
+    ]
+
+
+def test_openai_web_search_without_an_answer_is_an_error():
+    session = FakeSession(FakeResponse({"output": [{"type": "web_search_call", "id": "ws_1"}]}))
+    with pytest.raises(ProviderError, match="검색 결과"):
+        OpenAIResponsesProvider("k", "m", session=session).web_search("s", "q")
+
+
+def test_anthropic_web_search_joins_cited_text_and_lists_pages():
+    fetched = NS(type="web_fetch_result", url="https://news.example/smh", content=NS(title="SMH 뉴스"))
+    blocks = [
+        NS(type="server_tool_use", id="srv1", name="web_search", input={"query": "q"}),
+        NS(type="web_search_tool_result", tool_use_id="srv1", content=[]),
+        NS(type="web_fetch_tool_result", tool_use_id="srv2", content=fetched),
+        NS(type="web_fetch_tool_result", tool_use_id="srv3", content=NS(type="web_fetch_tool_result_error", error_code="url_not_accessible")),
+        NS(type="text", text="자료에 따르면 ", citations=None),
+        NS(
+            type="text",
+            text="보수는 0.12%예요.",
+            citations=[
+                NS(type="web_search_result_location", url="https://ishares.example/igln", title="iShares"),
+                NS(type="char_location", document_title="SMH 뉴스"),
+            ],
+        ),
+    ]
+    client = NS(messages=FakeMessages([NS(content=blocks, stop_reason="end_turn")]))
+    answer = AnthropicProvider(client, "claude-sonnet-5-5", 2048).web_search("조사 규칙", "IGLN 보수")
+    assert answer.text == "자료에 따르면 보수는 0.12%예요."
+    assert answer.sources == [
+        {"title": "SMH 뉴스", "url": "https://news.example/smh"},
+        {"title": "iShares", "url": "https://ishares.example/igln"},
+    ]
+    sent = client.messages.calls[0]
+    assert {t["name"] for t in sent["tools"]} == {"web_search", "web_fetch"}  # hosted tools only
+    assert sent["system"] == "조사 규칙" and sent["messages"] == [{"role": "user", "content": "IGLN 보수"}]
+
+
+def test_anthropic_web_search_resumes_a_paused_turn():
+    paused = [NS(type="server_tool_use", id="srv1", name="web_search", input={"query": "q"})]
+    done = [NS(type="text", text="답이에요.", citations=None)]
+    client = NS(messages=FakeMessages([NS(content=paused, stop_reason="pause_turn"), NS(content=done, stop_reason="end_turn")]))
+    assert AnthropicProvider(client, "m").web_search("s", "q").text == "답이에요."
+    resumed = client.messages.calls[1]["messages"]
+    assert [m["role"] for m in resumed] == ["user", "assistant"] and resumed[1]["content"] == paused
+
+
+def test_anthropic_web_search_stops_when_it_never_finishes_or_refuses():
+    paused = NS(content=[NS(type="server_tool_use", id="srv1", name="web_search", input={})], stop_reason="pause_turn")
+    client = NS(messages=FakeMessages([paused] * MAX_PAUSED_TURNS))
+    with pytest.raises(ProviderError, match="오래"):
+        AnthropicProvider(client, "m").web_search("s", "q")
+    client = NS(messages=FakeMessages([NS(content=[], stop_reason="refusal")]))
+    with pytest.raises(ProviderError, match="검색 결과"):
+        AnthropicProvider(client, "m").web_search("s", "q")
+
+
+def test_compatible_servers_have_no_web_search():
+    assert not hasattr(OpenAIChatProvider("k", "m", "http://localhost:11434/v1"), "web_search")
+
+
+def test_web_search_setting_must_be_true_or_false():
+    settings = AssistantSettings(provider="openai", web_search="no")
+    provider, reason = make_provider(settings, environ={"OPENAI_API_KEY": "k"})
+    assert provider is None and "web_search" in reason

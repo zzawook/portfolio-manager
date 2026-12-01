@@ -58,6 +58,7 @@ assistant:
   base_url: ""
   max_tokens: 4096                 # chatgpt에서는 보내지 않아요 (플랜 경로가 이 값을 받지 않아요)
   reasoning_effort: ""             # openai, chatgpt만: none, low, medium, high
+  web_search: true                 # 채팅이 웹에서 찾아볼 수 있어요 (chatgpt, openai, anthropic만). 검색도 플랜 사용량이나 API 요금으로 쳐요
 
 # 밖에서 HTTPS로 접속할 때의 주소 (deploy/install-https.sh가 채워요). 비워 두면 이 컴퓨터나 SSH 터널로만 써요.
 # 채우면 웹 화면이 비밀번호를 물어봐요. 비밀번호는 `python -m rebalancer set-password`로 정해요.

@@ -335,3 +335,45 @@ def test_plan_reply_read_from_streamed_items_when_final_output_is_empty(tmp_path
     provider = ChatGPTPlanProvider(auth, "m", session=FakeApiSession(FakeResp(lines=events)))
     reply = provider.complete("s", [{"role": "user", "text": "x"}], TOOLS)
     assert reply.text == "안녕하세요"
+
+
+# Web search --------------------------------------------------------------------------
+
+
+def test_plan_web_search_request_shape_and_citations(tmp_path):
+    auth, _, _ = sign_in(tmp_path)
+    message = {
+        "type": "message",
+        "content": [
+            {
+                "type": "output_text",
+                "text": "보수는 0.12%예요.",
+                "annotations": [{"type": "url_citation", "url": "https://ishares.example/igln", "title": "iShares"}],
+            }
+        ],
+    }
+    done = {"type": "response.completed", "response": {"status": "completed", "output": [{"type": "web_search_call", "id": "ws_1"}, message]}}
+    api = FakeApiSession(FakeResp(lines=sse(done)))
+    answer = ChatGPTPlanProvider(auth, "gpt-6.1-sol", reasoning_effort="low", session=api).web_search("조사 규칙", "IGLN 보수")
+    body = api.posts[0]["json"]
+    # The documented plan route: store off, streaming, no max_output_tokens. The hosted tool
+    # sits at the top level, without the namespace function tools need.
+    assert body["tools"] == [{"type": "web_search"}]
+    assert body["store"] is False and body["stream"] is True and "max_output_tokens" not in body
+    assert body["instructions"] == "조사 규칙" and body["reasoning"] == {"effort": "low"}
+    assert body["input"] == [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "IGLN 보수"}]}]
+    assert answer.text == "보수는 0.12%예요."
+    assert answer.sources == [{"title": "iShares", "url": "https://ishares.example/igln"}]
+
+
+def test_plan_web_search_reports_a_refused_capability(tmp_path):
+    auth, _, _ = sign_in(tmp_path)
+    refused = FakeResp({"error": {"code": "subscription_sharing_unsupported_capability", "message": "web_search is not available"}}, status=400)
+    provider = ChatGPTPlanProvider(auth, "m", session=FakeApiSession(refused))
+    with pytest.raises(ProviderError, match="web_search is not available"):
+        provider.web_search("s", "q")
+    assert auth.signed_in
+
+
+def test_namespaced_search_tool_name_is_understood():
+    assert known_tool_name("portfolio.search_web") == "search_web"

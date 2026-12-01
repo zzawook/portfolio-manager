@@ -125,6 +125,7 @@ class AssistantSettings:
     base_url: str = ""
     max_tokens: int = 4096
     reasoning_effort: str = ""
+    web_search: bool = True  # lets the chat look things up on the web, where the provider can
 
     @property
     def resolved_model(self) -> str:

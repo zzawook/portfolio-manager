@@ -33,6 +33,7 @@ const SUGGESTIONS = [
   "위성 아이디어들의 틀렸다고 볼 조건을 다시 점검해 줘",
   "수수료를 아끼려면 주문을 어떻게 나누는 게 좋을까?",
 ];
+const WEB_SUGGESTION = "SMH 최근 뉴스를 찾아 보고 위성 아이디어를 점검해 줘";
 
 // Colour pairs that fail the palette validator when they touch (fail) or need labels (warn).
 const BAD_PAIRS = new Set(["1-7", "2-4", "2-5", "2-6", "2-8", "3-5", "3-6", "4-8", "5-8"]);
@@ -56,6 +57,7 @@ const S = {
   expanded: new Set(),
   adding: null,
   chatBusy: false,
+  chatActivity: "",
   pendingChat: "",
   sync: { timer: null, inflight: null, pending: false },
   plan: null,
@@ -2483,19 +2485,38 @@ async function finishJob() {
 
 // Chat ---------------------------------------------------------------------------
 
-function renderRich(text) {
+// A link to a page from the web. The address is shown as it is and opens in a new tab,
+// without telling that page where the visit came from.
+function webLink(url, label) {
+  return el("a", { href: url, target: "_blank", rel: "noopener noreferrer", text: label });
+}
+
+function webHost(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.hostname.replace(/^www\./, "") : "";
+  } catch {
+    return "";
+  }
+}
+
+// `links` holds the addresses that may become links: the pages the web search really cited
+// for this reply. A link to anywhere else keeps its words and loses the address, because a
+// model misled by a web page could otherwise put account data in an address to be clicked.
+function renderRich(text, links = new Set()) {
   const frag = document.createDocumentFragment();
   const lines = String(text || "").split("\n");
   let list = null;
   let para = null;
   const inline = (s) => {
     const out = [];
-    const re = /\*\*([^*]+)\*\*/g;
+    const re = /\*\*([^*]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
     let last = 0;
     let mt;
     while ((mt = re.exec(s))) {
       if (mt.index > last) out.push(s.slice(last, mt.index));
-      out.push(el("strong", { text: mt[1] }));
+      if (mt[1] !== undefined) out.push(el("strong", { text: mt[1] }));
+      else out.push(links.has(mt[3]) ? webLink(mt[3], mt[2]) : mt[2]);
       last = re.lastIndex;
     }
     if (last < s.length) out.push(s.slice(last));
@@ -2642,7 +2663,7 @@ function renderChat() {
         "div",
         { class: "suggestions" },
         el("p", { text: "이렇게 말해 보세요." }),
-        SUGGESTIONS.map((s) =>
+        [...SUGGESTIONS, ...(chat.web_search ? [WEB_SUGGESTION] : [])].map((s) =>
           el("button", {
             type: "button",
             class: "btn",
@@ -2660,7 +2681,7 @@ function renderChat() {
   for (const m of chat.transcript) log.append(renderMessage(m, chat));
   if (S.chatBusy) {
     if (S.pendingChat) log.append(renderMessage({ role: "user", text: S.pendingChat }, chat));
-    log.append(el("p", { class: "typing", text: "답을 쓰는 중이에요" }));
+    log.append(el("p", { class: "typing", text: S.chatActivity || "답을 쓰는 중이에요" }));
   }
   log.scrollTop = log.scrollHeight;
   const input = $("#chat-input");
@@ -2679,9 +2700,34 @@ function renderMessage(m, chat) {
       el("div", {}, el("p", { text: m.text }), m.changes && m.changes.length ? changeList(m.changes) : null),
     );
   const box = el("div", { class: "msg assistant" }, el("span", { class: "msg-who", text: chat.provider }));
-  box.append(renderRich(m.text));
+  const sources = (m.sources || []).filter((s) => s && webHost(s.url));
+  box.append(renderRich(m.text, new Set(sources.map((s) => s.url))));
   if (m.changes && m.changes.length) box.append(changeList(m.changes));
+  if (sources.length) box.append(sourceList(sources));
   return box;
+}
+
+// The host stays next to the title: a page chooses its own title, not its address.
+function sourceList(sources) {
+  return el(
+    "div",
+    { class: "sources" },
+    el("strong", { text: "웹에서 찾은 출처" }),
+    el("ul", {}, sources.map((s) => el("li", {}, webLink(s.url, s.title || webHost(s.url)), el("small", { text: ` ${webHost(s.url)}` })))),
+  );
+}
+
+// While a reply runs, say what it is doing: a web search can take a minute.
+function watchChatActivity() {
+  return setInterval(async () => {
+    try {
+      S.chatActivity = (await api("GET", "/api/chat/activity")).activity;
+    } catch {
+      return;
+    }
+    const line = $("#chat-log .typing");
+    if (line) line.textContent = S.chatActivity || "답을 쓰는 중이에요";
+  }, 2000);
 }
 
 function changeList(changes) {
@@ -2697,6 +2743,7 @@ async function sendChat(text) {
   $("#chat-input").value = "";
   renderChat();
   renderWeights();
+  const watch = watchChatActivity();
   try {
     const res = await api("POST", "/api/chat", { message });
     S.app.chat = res.chat;
@@ -2712,6 +2759,8 @@ async function sendChat(text) {
       /* keep the old transcript */
     }
   } finally {
+    clearInterval(watch);
+    S.chatActivity = "";
     S.chatBusy = false;
     S.pendingChat = "";
     renderChat();
